@@ -1,0 +1,77 @@
+{
+  "family": "nexora-guard-gateway",
+  "networkMode": "awsvpc",
+  "requiresCompatibilities": ["FARGATE"],
+  "cpu": "512",
+  "memory": "1024",
+  "executionRoleArn": "arn:aws:iam::<AWS_ACCOUNT_ID>:role/nexora-guard-ecs-execution-role",
+  "taskRoleArn": "arn:aws:iam::<AWS_ACCOUNT_ID>:role/nexora-guard-ecs-task-role",
+  "containerDefinitions": [
+    {
+      "name": "gateway",
+      "image": "<AWS_ACCOUNT_ID>.dkr.ecr.<AWS_REGION>.amazonaws.com/nexora-guard-gateway:<IMAGE_TAG>",
+      "essential": true,
+      "readonlyRootFilesystem": true,
+      "portMappings": [
+        {
+          "containerPort": 8080,
+          "protocol": "tcp"
+        }
+      ],
+      "environment": [
+        { "name": "NODE_ENV", "value": "production" },
+        { "name": "HOST", "value": "0.0.0.0" },
+        { "name": "PORT", "value": "8080" },
+        { "name": "REQUIRE_PERSISTENCE", "value": "true" },
+        { "name": "ALLOW_INSECURE_DEV_AUTH", "value": "false" },
+        { "name": "ALLOWED_ORIGINS", "value": "https://guard-dashboard.example.com" },
+        { "name": "UPSTREAM_MODE", "value": "mcp" },
+        { "name": "MCP_REQUEST_TIMEOUT_MS", "value": "10000" },
+        { "name": "MCP_MAX_RESPONSE_BYTES", "value": "262144" },
+        { "name": "MCP_MAX_TOOLS_PER_SERVER", "value": "200" }
+      ],
+      "secrets": [
+        {
+          "name": "DATABASE_URL",
+          "valueFrom": "arn:aws:secretsmanager:<AWS_REGION>:<AWS_ACCOUNT_ID>:secret:nexora-guard/database-url"
+        },
+        {
+          "name": "REDIS_URL",
+          "valueFrom": "arn:aws:secretsmanager:<AWS_REGION>:<AWS_ACCOUNT_ID>:secret:nexora-guard/redis-url"
+        },
+        {
+          "name": "GATEWAY_ADMIN_TOKEN_HASHES",
+          "valueFrom": "arn:aws:secretsmanager:<AWS_REGION>:<AWS_ACCOUNT_ID>:secret:nexora-guard/admin-token-hashes"
+        },
+        {
+          "name": "GATEWAY_AGENT_TOKEN_HASHES",
+          "valueFrom": "arn:aws:secretsmanager:<AWS_REGION>:<AWS_ACCOUNT_ID>:secret:nexora-guard/agent-token-hashes"
+        },
+        {
+          "name": "MCP_UPSTREAM_SERVERS",
+          "valueFrom": "arn:aws:secretsmanager:<AWS_REGION>:<AWS_ACCOUNT_ID>:secret:nexora-guard/mcp-upstreams"
+        }
+      ],
+      "healthCheck": {
+        "command": [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:8080/api/health').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+        ],
+        "interval": 15,
+        "timeout": 5,
+        "retries": 3,
+        "startPeriod": 20
+      },
+      "logConfiguration": {
+        "logDriver": "awslogs",
+        "options": {
+          "awslogs-group": "/ecs/nexora-guard-gateway",
+          "awslogs-region": "<AWS_REGION>",
+          "awslogs-stream-prefix": "gateway"
+        }
+      }
+    }
+  ]
+}

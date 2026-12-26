@@ -1,0 +1,122 @@
+name: CI
+
+on:
+  push:
+    branches: ["main", "feature/**", "security/**"]
+  pull_request:
+    branches: ["main"]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Test, Typecheck, Security & Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: |
+            apps/gateway/package-lock.json
+            apps/dashboard/package-lock.json
+
+      - name: Install gateway dependencies (strict lockfile)
+        working-directory: apps/gateway
+        run: npm ci
+
+      - name: Install dashboard dependencies (strict lockfile)
+        working-directory: apps/dashboard
+        run: npm ci
+
+      - name: Secret hygiene scan
+        run: node scripts/secret-scan.mjs
+
+      - name: Gateway JSDoc TypeScript check
+        working-directory: apps/gateway
+        run: npm run typecheck
+
+      - name: Gateway unit, security & live MCP test suite
+        run: npm test
+
+      - name: End-to-end demo & evaluations
+        run: |
+          npm run demo
+          npm run eval
+          npm run eval:replay
+
+      - name: Dashboard production build
+        working-directory: apps/dashboard
+        run: npm run build
+
+      - name: Dependency audit (high/critical advisory report)
+        run: |
+          (cd apps/gateway && npm audit --omit=dev --audit-level=high) || true
+          (cd apps/dashboard && npm audit --omit=dev --audit-level=high) || true
+
+  postgres-migrations:
+    name: Verify Fresh PostgreSQL 16 Migrations & Least-Privilege Role
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: aegis
+          POSTGRES_USER: aegis
+          POSTGRES_PASSWORD: ci_disposable_owner_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U aegis -d aegis"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run 001_init.sql, 002_app_role.sh, and 003_agents_and_policies.sql
+        env:
+          PGPASSWORD: ci_disposable_owner_password
+          POSTGRES_USER: aegis
+          POSTGRES_DB: aegis
+          POSTGRES_APP_USER: nexora_app
+          POSTGRES_APP_PASSWORD: ci_disposable_app_password
+        run: |
+          psql -v ON_ERROR_STOP=1 -h 127.0.0.1 -U aegis -d aegis -f infra/postgres/001_init.sql
+          psql -v ON_ERROR_STOP=1 -h 127.0.0.1 -U aegis -d aegis -f infra/postgres/003_agents_and_policies.sql
+          PGHOST=127.0.0.1 sh infra/postgres/002_app_role.sh
+          PGPASSWORD=ci_disposable_app_password psql -v ON_ERROR_STOP=1 -h 127.0.0.1 -U nexora_app -d aegis \
+            -c "SELECT count(*) FROM audit_logs; SELECT count(*) FROM approvals; SELECT count(*) FROM session_traces; SELECT count(*) FROM agents; SELECT count(*) FROM policy_rules;"
+
+  docker-build:
+    name: Validate Docker Image Builds
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: verify
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build gateway image
+        run: docker build -t nexora-guard-gateway:ci apps/gateway
+
+      - name: Build dashboard image
+        run: docker build --build-arg VITE_GATEWAY_URL=http://localhost:8080 -t nexora-guard-dashboard:ci apps/dashboard
+
+      - name: Validate Compose config (with disposable CI placeholders)
+        env:
+          POSTGRES_PASSWORD: ci_placeholder_owner_pw
+          POSTGRES_APP_PASSWORD: ci_placeholder_app_pw
+        run: docker compose config --quiet

@@ -1,0 +1,89 @@
+# Production-oriented Docker Compose overlay for single-node VM / staging deployments.
+# Usage:
+#   docker compose -f docker-compose.yml -f infra/cloud/docker-compose.prod.yml up -d
+#
+# Notes:
+# - Terminate HTTPS/TLS at a reverse proxy (Caddy/nginx/ALB) in front of gateway:8080 & dashboard:5173.
+# - Supply all secrets via environment/secrets manager (never commit .env).
+# - Database and Redis ports are NOT published to the host network.
+
+services:
+  postgres:
+    ports: !reset []
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 1G
+
+  redis:
+    ports: !reset []
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256M
+
+  gateway:
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,noexec,nosuid
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    ports: !override
+      - "127.0.0.1:8080:8080"
+    environment:
+      NODE_ENV: production
+      REQUIRE_PERSISTENCE: "true"
+      ALLOW_INSECURE_DEV_AUTH: "false"
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "10"
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512M
+
+  dashboard:
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m,noexec,nosuid
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    ports: !override
+      - "127.0.0.1:5173:5173"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256M
