@@ -20,7 +20,7 @@ export function sha256Digest(value) {
  */
 export function hashToken(token) {
   return crypto.createHash('sha256').update(token, 'utf8').digest('hex');
-  //covert 32bytes into 64characters
+  //covert 32bytes into 64characters, converts the digest into a hexadecimal string.
 }
 
 /**
