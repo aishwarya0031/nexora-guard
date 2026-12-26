@@ -297,7 +297,7 @@ export function createGatewayServer({
     policyStore: 'in_memory',
   },
 }) {
-  return http.createServer(async (req, res) => {
+  const server = http.createServer(async (req, res) => {
     setCors(req, res, config.allowedOrigins);
     if (req.method === 'OPTIONS') {
       res.writeHead(204);
@@ -389,6 +389,34 @@ export function createGatewayServer({
         const admin = requireAdminAuth(req, res, authenticator, config);
         if (!admin) return;
         return sendJson(res, 200, gateway.getMetricsSnapshot());
+      }
+
+      if (req.method === 'GET' && url.pathname === '/api/system/info') {
+        const admin = requireAdminAuth(req, res, authenticator, config);
+        if (!admin) return;
+        return sendJson(res, 200, {
+          status: 'ok',
+          environment: config.nodeEnv,
+          mode: config.upstreamMode,
+          policyVersion: policy.version,
+          defaultAction: policy.defaultAction || 'deny',
+          defaultRiskLevel: policy.defaultRiskLevel || 'high',
+          defaultRateLimit: policy.defaultRateLimit,
+          approvalTtlMs: config.approvalTtlMs,
+          mcpRequestTimeoutMs: config.mcpRequestTimeoutMs,
+          mcpMaxResponseBytes: config.mcpMaxResponseBytes,
+          mcpMaxToolsPerServer: config.mcpMaxToolsPerServer,
+          allowedOrigins: config.allowedOrigins,
+          backends,
+          upstreams: upstreamManager ? upstreamManager.status() : [],
+          auth: {
+            agentAuthConfigured: authenticator.hasAgentCredentials(),
+            adminAuthConfigured: authenticator.hasAdminCredentials(),
+            insecureDevAuth: !config.isProduction && config.allowInsecureDevAuth,
+          },
+          nodeVersion: process.version,
+          uptimeSeconds: Math.floor(process.uptime()),
+        });
       }
 
       // Main gateway interception endpoint for authenticated agent tool calls
@@ -670,6 +698,26 @@ export function createGatewayServer({
         });
       }
 
+      if (req.method === 'POST' && url.pathname === '/api/policies/evaluate') {
+        const admin = requireAdminAuth(req, res, authenticator, config);
+        if (!admin) return;
+        const body = await readJsonBody(req);
+        const serverId = typeof body.serverId === 'string' ? body.serverId.trim() : '';
+        const toolName = typeof body.toolName === 'string' ? body.toolName.trim() : '';
+        assertSafeServerId(serverId);
+        assertSafeIdentifier(toolName, 'toolName');
+        const agentId =
+          typeof body.agentId === 'string' && body.agentId.trim()
+            ? assertValidAgentId(body.agentId)
+            : '';
+        const evaluation = policyEngine.evaluate({ serverId, toolName, agentId });
+        return sendJson(res, 200, {
+          dryRun: true,
+          request: { agentId: agentId || null, serverId, toolName },
+          evaluation,
+        });
+      }
+
       if (req.method === 'POST' && url.pathname === '/api/policies/rules') {
         const admin = requireAdminAuth(req, res, authenticator, config);
         if (!admin) return;
@@ -939,6 +987,11 @@ export function createGatewayServer({
       return sendJson(res, 500, { error: 'Internal gateway error' });
     }
   });
+  // Protect against slowloris / hung HTTP connections without affecting normal MCP calls.
+  server.headersTimeout = 15_000;
+  server.requestTimeout = 30_000;
+  server.keepAliveTimeout = 5_000;
+  return server;
 }
 
 async function startServer() {

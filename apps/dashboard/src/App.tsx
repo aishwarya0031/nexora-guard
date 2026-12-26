@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useState } from 'react';
-import SessionTracesTab, { DecisionBadge } from './SessionTracesTab';
+import OverviewTab from './OverviewTab';
+import AuditLogTab from './AuditLogTab';
+import SessionTracesTab from './SessionTracesTab';
 import AgentsTab from './AgentsTab';
+import SettingsTab from './SettingsTab';
 
 const GATEWAY_URL = import.meta.env.VITE_GATEWAY_URL || 'http://localhost:8080';
 
@@ -14,20 +17,6 @@ interface Approval {
   riskLevel: string;
   reason: string;
   argsRedacted: unknown;
-}
-
-interface AuditEntry {
-  id: string;
-  seq: number;
-  timestamp: string;
-  agentId: string;
-  serverId: string;
-  toolName: string;
-  decision: string;
-  riskLevel: string;
-  latencyMs: number;
-  guardrailFlags: Array<{ ruleId: string; message: string }>;
-  redactions: { count: number };
 }
 
 interface UpstreamStatus {
@@ -72,11 +61,10 @@ interface Metrics {
 }
 
 export default function App() {
-  const [tab, setTab] = useState<'approvals' | 'audit' | 'sessions' | 'agents' | 'tools'>('approvals');
+  const [tab, setTab] = useState<'overview' | 'approvals' | 'audit' | 'sessions' | 'agents' | 'tools' | 'settings'>('overview');
   const [tokenInput, setTokenInput] = useState('');
   const [activeToken, setActiveToken] = useState('');
   const [approvals, setApprovals] = useState<Approval[]>([]);
-  const [audit, setAudit] = useState<AuditEntry[]>([]);
   const [tools, setTools] = useState<DiscoveredTool[]>([]);
   const [upstreams, setUpstreams] = useState<UpstreamStatus[]>([]);
   const [refreshReport, setRefreshReport] = useState<{ diffs: RefreshDiff[]; errors: RefreshError[] } | null>(null);
@@ -91,7 +79,6 @@ export default function App() {
   const clearProtectedState = useCallback(() => {
     setMetrics(null);
     setApprovals([]);
-    setAudit([]);
     setTools([]);
     setUpstreams([]);
     setRefreshReport(null);
@@ -116,13 +103,12 @@ export default function App() {
     }
     setError('');
     try {
-      const [mRes, aRes, lRes, tRes] = await Promise.all([
+      const [mRes, aRes, tRes] = await Promise.all([
         fetch(`${GATEWAY_URL}/api/metrics`, { headers }),
         fetch(`${GATEWAY_URL}/api/approvals`, { headers }),
-        fetch(`${GATEWAY_URL}/api/audit?limit=50`, { headers }),
         fetch(`${GATEWAY_URL}/api/tools`, { headers }),
       ]);
-      if (mRes.status === 401 || aRes.status === 401 || lRes.status === 401 || tRes.status === 401) {
+      if (mRes.status === 401 || aRes.status === 401 || tRes.status === 401) {
         handleUnauthorized(
           'Unauthorized: provide a valid admin Bearer token (GATEWAY_ADMIN_TOKENS / GATEWAY_ADMIN_TOKEN).'
         );
@@ -131,13 +117,12 @@ export default function App() {
       setAuthRejected(false);
       if (mRes.ok) setMetrics(await mRes.json());
       if (aRes.ok) setApprovals((await aRes.json()).approvals || []);
-      if (lRes.ok) setAudit((await lRes.json()).entries || []);
       if (tRes.ok) {
         const data = await tRes.json();
         setTools(data.tools || []);
         setUpstreams(data.upstreams || []);
       }
-      if (!mRes.ok || !aRes.ok || !lRes.ok || !tRes.ok) {
+      if (!mRes.ok || !aRes.ok || !tRes.ok) {
         setError('Failed to fetch one or more protected gateway endpoints.');
       }
     } catch (err) {
@@ -310,6 +295,12 @@ export default function App() {
 
       <div className="tabs">
         <button
+          className={`btn ${tab === 'overview' ? 'btn-tab-active' : 'btn-secondary'}`}
+          onClick={() => setTab('overview')}
+        >
+          Overview
+        </button>
+        <button
           className={`btn ${tab === 'approvals' ? 'btn-tab-active' : 'btn-secondary'}`}
           onClick={() => setTab('approvals')}
         >
@@ -319,7 +310,7 @@ export default function App() {
           className={`btn ${tab === 'audit' ? 'btn-tab-active' : 'btn-secondary'}`}
           onClick={() => setTab('audit')}
         >
-          Audit Log ({audit.length})
+          Audit Log
         </button>
         <button
           className={`btn ${tab === 'sessions' ? 'btn-tab-active' : 'btn-secondary'}`}
@@ -339,9 +330,25 @@ export default function App() {
         >
           MCP Tools ({tools.length})
         </button>
+        <button
+          className={`btn ${tab === 'settings' ? 'btn-tab-active' : 'btn-secondary'}`}
+          onClick={() => setTab('settings')}
+        >
+          Settings
+        </button>
       </div>
 
-      {tab === 'approvals' ? (
+      {tab === 'overview' ? (
+        <OverviewTab
+          gatewayUrl={GATEWAY_URL}
+          token={activeToken}
+          refreshNonce={refreshNonce}
+          unauthorizedNonce={unauthorizedNonce}
+          authRejected={authRejected}
+          onUnauthorized={handleUnauthorized}
+          onNavigate={setTab}
+        />
+      ) : tab === 'approvals' ? (
         <section>
           {approvals.length === 0 ? (
             <div className="card" style={{ color: '#94a3b8' }}>
@@ -377,42 +384,14 @@ export default function App() {
           )}
         </section>
       ) : tab === 'audit' ? (
-        <section className="card" style={{ overflowX: 'auto' }}>
-          <table>
-            <thead>
-              <tr>
-                <th>Seq</th>
-                <th>Time</th>
-                <th>Agent</th>
-                <th>Tool</th>
-                <th>Decision</th>
-                <th>Guardrails</th>
-                <th>Latency</th>
-              </tr>
-            </thead>
-            <tbody>
-              {audit.map((entry) => (
-                <tr key={entry.id}>
-                  <td>#{entry.seq}</td>
-                  <td>{new Date(entry.timestamp).toLocaleTimeString()}</td>
-                  <td>{entry.agentId}</td>
-                  <td>{entry.serverId}:{entry.toolName}</td>
-                  <td>
-                    <DecisionBadge decision={entry.decision} />
-                  </td>
-                  <td>
-                    {entry.guardrailFlags.length > 0
-                      ? entry.guardrailFlags.map((f) => f.ruleId).join(', ')
-                      : entry.redactions.count > 0
-                        ? `${entry.redactions.count} redacted`
-                        : '—'}
-                  </td>
-                  <td>{entry.latencyMs} ms</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </section>
+        <AuditLogTab
+          gatewayUrl={GATEWAY_URL}
+          token={activeToken}
+          refreshNonce={refreshNonce}
+          unauthorizedNonce={unauthorizedNonce}
+          authRejected={authRejected}
+          onUnauthorized={handleUnauthorized}
+        />
       ) : tab === 'sessions' ? (
         <SessionTracesTab
           gatewayUrl={GATEWAY_URL}
@@ -424,6 +403,15 @@ export default function App() {
         />
       ) : tab === 'agents' ? (
         <AgentsTab
+          gatewayUrl={GATEWAY_URL}
+          token={activeToken}
+          refreshNonce={refreshNonce}
+          unauthorizedNonce={unauthorizedNonce}
+          authRejected={authRejected}
+          onUnauthorized={handleUnauthorized}
+        />
+      ) : tab === 'settings' ? (
+        <SettingsTab
           gatewayUrl={GATEWAY_URL}
           token={activeToken}
           refreshNonce={refreshNonce}

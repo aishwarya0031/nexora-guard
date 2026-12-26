@@ -496,6 +496,38 @@ test('Admin-only protection, env-agent shadowing, and concurrent multi-agent ope
     body: { sessionId: 'conc-sess-a', serverId: 'notes', toolName: 'search', args: { query: 'hijack' } },
   });
   assert.equal(cross.status, 403);
+
+  // Admin-only system info and dry-run policy evaluation
+  assert.equal((await dispatchHttp(server, '/api/system/info')).status, 401);
+  assert.equal(
+    (await dispatchHttp(server, '/api/system/info', { headers: { Authorization: `Bearer ${alpha.token}` } })).status,
+    401
+  );
+  const sysRes = await dispatchHttp(server, '/api/system/info', { headers: adminHeaders });
+  assert.equal(sysRes.status, 200);
+  const sysText = sysRes.text;
+  assert.equal(sysText.includes('admin-alice-token-123456'), false);
+  assert.equal(sysText.includes('env-agent-token-123456'), false);
+  assert.equal(sysText.includes(alpha.token), false);
+
+  assert.equal(
+    (
+      await dispatchHttp(server, '/api/policies/evaluate', {
+        method: 'POST',
+        body: { agentId: 'conc-a', serverId: 'shell', toolName: 'exec' },
+      })
+    ).status,
+    401
+  );
+  const evalRes = await dispatchHttp(server, '/api/policies/evaluate', {
+    method: 'POST',
+    headers: adminHeaders,
+    body: { agentId: 'conc-a', serverId: 'shell', toolName: 'exec' },
+  });
+  assert.equal(evalRes.status, 200);
+  const evalBody = await evalRes.json();
+  assert.equal(evalBody.dryRun, true);
+  assert.equal(evalBody.evaluation.action, 'deny');
 });
 
 test('PostgresAgentRegistry & PostgresPolicyStore contracts: hashes only, 23505->409, no DELETE (mocked pg)', async () => {

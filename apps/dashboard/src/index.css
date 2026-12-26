@@ -371,6 +371,17 @@ pre {
   overflow-x: auto;
 }
 
+.overview-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.overview-grid .card {
+  margin-bottom: 0;
+}
+
 @media (max-width: 720px) {
   .layout {
     padding: 16px 12px 32px;
