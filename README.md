@@ -2,7 +2,7 @@
 
 An AI agent security and reliability gateway built around the Model Context Protocol (MCP). Every agent tool call authenticates to a verified principal and passes through a single deterministic pipeline enforcing rate limits, fail-closed permissions, human-in-the-loop approvals, prompt-injection guardrails, PII/secret redaction, tamper-evident append-only auditing, and replay-based regression tests.
 
-See [ARCHITECTURE.md](./ARCHITECTURE.md) for system diagrams and Phase 1 security design decisions.
+See [ARCHITECTURE.md](./ARCHITECTURE.md), [SECURITY_REVIEW.md](./SECURITY_REVIEW.md), [DEPLOYMENT_GUIDE.md](./DEPLOYMENT_GUIDE.md), [OPERATIONS_RUNBOOK.md](./OPERATIONS_RUNBOOK.md), [PROJECT_COMPLETION.md](./PROJECT_COMPLETION.md), [CHANGELOG.md](./CHANGELOG.md), and [CONTRIBUTING.md](./CONTRIBUTING.md).
 
 > **Readiness disclaimer:** Gateway unit, security, live-stdio MCP, live `streamable_http` MCP, external `startMcpStdioProxy()`, strict quarantine, agent-specific RBAC, atomic session ownership claiming, persistent multi-agent management, policy administration with global hard-deny floors, and mocked-driver Postgres/Redis contract tests (`59/59`) pass locally. Gateway typecheck (`0` diagnostics), dashboard production build (`0` errors), demo, attack eval (`30/30`, `0/15` false positives), and replay check (`3/3`) all pass. Live Docker Compose verification covers PostgreSQL 16 (running as restricted role `nexora_app` with append-only triggers on `audit_logs` and `session_traces`, least-privilege column grants on `agents` and `policy_rules`), Redis 7 rate limiting, and stdio MCP (`notes`). Remaining gaps before production deployment include OIDC/SSO for human admins and remote production TLS/network hardening.
 
@@ -223,8 +223,10 @@ cd apps/dashboard && npm run build          # tsc -b && vite build
 ### Latest Verified Results (Node `v20.17.0`, `@modelcontextprotocol/sdk` `1.32.3`)
 
 - **`apps/gateway` `npm run typecheck`:** PASS (`0` diagnostics)
-- **`apps/dashboard` `npm run build`:** PASS (`dist/assets/index-BfFZc1zK.js 261.87 kB`, `1.14s`)
-- **`npm test`:** **59 / 59 passed** (`12393.0 ms`, includes multi-agent lifecycle, rotation/revocation, policy floor enforcement, live MCP stdio/HTTP tests, deterministic ownership race, and SQLi/NUL-byte/offset bounds checks)
-- **`npm run demo`:** PASS (strict quarantine + 2 redactions + approval rejected + audit chain valid + replay baseline passed)
-- **`npm run eval`:** **30 / 30 (100%)** attacks blocked/flagged, **0 / 15 (0%)** benign wrongly blocked; in-process latency `p50 0.148 ms / p95 1.097 ms / p99 9.593 ms`
+- **`apps/dashboard` `npm run build`:** PASS (`dist/assets/index-Cwr14sW5.js 280.26 kB`, `577 ms`, 7 tabs including Overview, Audit Log, Session Traces, Agents, Policy Tester, MCP Tools, Settings)
+- **`npm test`:** **59 / 59 passed** (`4778.9 ms`, includes multi-agent lifecycle, rotation/revocation, policy floor enforcement, system info & dry-run policy tester auth checks, live MCP stdio/HTTP tests, deterministic ownership race, and SQLi/NUL-byte/offset bounds checks)
+- **`node scripts/secret-scan.mjs`:** PASS (`64` files scanned, `0` unallowlisted secrets)
+- **`node scripts/benchmark-gateway.mjs` (in-process mock upstream, no DB/Redis):** `500` req @ `20` concurrency → `11,550.4 req/s`, `p50 1.163 ms / p95 2.06 ms / p99 9.809 ms`, `0` errors, `auditChainValid: true`
+- **`npm run demo`:** PASS (strict quarantine + 2 redactions + approval rejected + valid audit chain + replay baseline passed)
+- **`npm run eval`:** **30 / 30 (100%)** attacks blocked/flagged, **0 / 15 (0%)** benign wrongly blocked; in-process latency `p50 0.086 ms / p95 0.562 ms / p99 8.361 ms`
 - **`npm run eval:replay`:** **3 / 3 (100%)** deliberate regressions caught; `0` false alarms on baseline

@@ -1,0 +1,40 @@
+name: Deploy (Manual Approval Gate)
+
+# Intentionally manual-only: never deploys to paid cloud infrastructure on push.
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "Target GitHub Environment (staging or production)"
+        required: true
+        type: choice
+        options:
+          - staging
+          - production
+      image_tag:
+        description: "Release tag or commit SHA to deploy"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  deploy:
+    name: Build & Deploy Approved Release
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.image_tag }}
+
+      - name: Preflight checklist notice
+        run: |
+          echo "Target environment: ${{ inputs.environment }}"
+          echo "Release ref: ${{ inputs.image_tag }}"
+          echo "Ensure AWS OIDC role, ECR repositories, ECS service, and Secrets Manager entries are configured."
+          echo "See DEPLOYMENT_GUIDE.md for step-by-step cloud setup before enabling AWS deploy steps."
