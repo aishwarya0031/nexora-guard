@@ -57,8 +57,10 @@ export async function createRuntimeStores(config, overrides = {}) {
         redisClient = await overrides.redisFactory(config.redisUrl);
       } else {
         const redisModule = await import('ioredis');
-        const Redis = redisModule.default || redisModule.Redis;
-        redisClient = new Redis(config.redisUrl, {
+        const RedisCtor = /** @type {typeof import('ioredis').Redis} */ (
+          typeof redisModule.default === 'function' ? redisModule.default : redisModule.Redis
+        );
+        redisClient = new RedisCtor(config.redisUrl, {
           lazyConnect: false,
           maxRetriesPerRequest: 2,
           enableReadyCheck: true,

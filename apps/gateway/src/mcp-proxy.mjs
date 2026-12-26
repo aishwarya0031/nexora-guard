@@ -11,6 +11,7 @@
  */
 
 import { extractBearerToken } from './auth.mjs';
+import { assertSafeIdentifier, assertSafeServerId } from './mcp-client.mjs';
 
 /**
  * Extracts and verifies the calling agent principal for an MCP `tools/call` request.
@@ -80,7 +81,7 @@ export function resolveMcpAgentIdentity(meta, { authenticator, boundIdentity = n
  * @param {object} deps
  * @param {import('./gateway.mjs').SecurityGateway} deps.gateway
  * @param {import('./auth.mjs').TokenAuthenticator} deps.authenticator
- * @param {(serverId: string, toolName: string, args: Record<string, unknown>) => Promise<unknown>} deps.upstreamCallTool
+ * @param {(serverId: string, toolName: string, args: Record<string, unknown>, executionTicket?: object) => Promise<unknown>} deps.upstreamCallTool
  * @param {import('./types.d.ts').AuthenticatedPrincipal | null} [deps.boundIdentity]
  */
 export function createMcpToolCallHandler({ gateway, authenticator, upstreamCallTool, boundIdentity = null }) {
@@ -88,6 +89,8 @@ export function createMcpToolCallHandler({ gateway, authenticator, upstreamCallT
     const meta = request?.params?._meta;
     const identity = resolveMcpAgentIdentity(meta, { authenticator, boundIdentity });
     if (!identity.ok) {
+      const errorCode = 'code' in identity ? identity.code : 'UNAUTHENTICATED';
+      const reason = 'message' in identity ? identity.message : 'Authentication failed';
       return {
         isError: true,
         content: [
@@ -96,8 +99,8 @@ export function createMcpToolCallHandler({ gateway, authenticator, upstreamCallT
             text: JSON.stringify(
               {
                 decision: 'denied',
-                errorCode: identity.code,
-                reason: identity.message,
+                errorCode,
+                reason,
               },
               null,
               2
@@ -107,10 +110,51 @@ export function createMcpToolCallHandler({ gateway, authenticator, upstreamCallT
       };
     }
 
-    const fullToolName = String(request.params.name || '');
-    const [serverId, toolName] = fullToolName.includes('.')
-      ? [fullToolName.split('.')[0], fullToolName.split('.').slice(1).join('.')]
-      : ['default', fullToolName];
+    const fullToolName = String(request.params.name || '').trim();
+    if (!fullToolName || !fullToolName.includes('.')) {
+      return {
+        isError: true,
+        content: [
+          {
+            type: 'text',
+            text: JSON.stringify(
+              {
+                decision: 'denied',
+                errorCode: 'INVALID_TOOL_NAME',
+                reason: "Tool name must be namespaced as '<serverId>.<toolName>'",
+              },
+              null,
+              2
+            ),
+          },
+        ],
+      };
+    }
+    const dotIdx = fullToolName.indexOf('.');
+    const serverId = fullToolName.slice(0, dotIdx);
+    const toolName = fullToolName.slice(dotIdx + 1);
+    try {
+      assertSafeServerId(serverId);
+      assertSafeIdentifier(toolName, 'toolName');
+    } catch (err) {
+      return {
+        isError: true,
+        content: [
+          {
+            type: 'text',
+            text: JSON.stringify(
+              {
+                decision: 'denied',
+                errorCode: 'INVALID_TOOL_NAME',
+                reason: err instanceof Error ? err.message : 'Invalid tool name',
+              },
+              null,
+              2
+            ),
+          },
+        ],
+      };
+    }
 
     const rawArgs = request.params.arguments;
     const args =
@@ -133,7 +177,8 @@ export function createMcpToolCallHandler({ gateway, authenticator, upstreamCallT
         metadata,
       },
       {
-        upstreamExecutor: (req) => upstreamCallTool(req.serverId, req.toolName, req.args ?? {}),
+        upstreamExecutor: (req, executionTicket) =>
+          upstreamCallTool(req.serverId, req.toolName, req.args ?? {}, executionTicket),
       }
     );
 
@@ -183,6 +228,7 @@ export async function startMcpStdioProxy({
   gateway,
   authenticator,
   agentToken,
+  upstreamManager,
   upstreamTools,
   upstreamCallTool,
   serverName = 'nexora-guard-mcp-gateway',
@@ -190,6 +236,22 @@ export async function startMcpStdioProxy({
 }) {
   if (!authenticator) {
     throw new Error('startMcpStdioProxy requires an authenticator instance');
+  }
+
+  const resolveTools = async () =>
+    upstreamManager ? upstreamManager.listTools() : upstreamTools || [];
+  const invokeUpstream =
+    upstreamCallTool ||
+    (upstreamManager
+      ? (() => {
+          const boundExecutor = upstreamManager.createGatewayExecutor(gateway);
+          return (serverId, toolName, args, executionTicket) =>
+            boundExecutor({ serverId, toolName, args, agentId: executionTicket?.agentId }, executionTicket);
+        })()
+      : null);
+
+  if (!invokeUpstream) {
+    throw new Error('startMcpStdioProxy requires either upstreamManager or upstreamCallTool');
   }
 
   /** @type {import('./types.d.ts').AuthenticatedPrincipal | null} */
@@ -218,12 +280,24 @@ export async function startMcpStdioProxy({
   );
 
   server.setRequestHandler(ListToolsRequestSchema, async () => {
-    return { tools: upstreamTools };
+    const tools = await resolveTools();
+    return {
+      tools: tools.map((t) => ({
+        name: t.name,
+        description: t.description || '',
+        inputSchema: t.inputSchema || { type: 'object', properties: {} },
+      })),
+    };
   });
 
   server.setRequestHandler(
     CallToolRequestSchema,
-    createMcpToolCallHandler({ gateway, authenticator, upstreamCallTool, boundIdentity })
+    createMcpToolCallHandler({
+      gateway,
+      authenticator,
+      upstreamCallTool: invokeUpstream,
+      boundIdentity,
+    })
   );
 
   const transport = new StdioServerTransport();

@@ -40,7 +40,13 @@ services:
       GATEWAY_ADMIN_TOKEN_HASHES: ${GATEWAY_ADMIN_TOKEN_HASHES:-}
       GATEWAY_AGENT_TOKENS: ${GATEWAY_AGENT_TOKENS:-}
       GATEWAY_AGENT_TOKEN_HASHES: ${GATEWAY_AGENT_TOKEN_HASHES:-}
-      ALLOWED_ORIGINS: http://localhost:5173,http://localhost:3000
+      APPROVAL_TTL_MS: ${APPROVAL_TTL_MS:-300000}
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost:5173,http://localhost:3000}
+      UPSTREAM_MODE: ${UPSTREAM_MODE:-mock}
+      MCP_REQUEST_TIMEOUT_MS: ${MCP_REQUEST_TIMEOUT_MS:-10000}
+      MCP_MAX_RESPONSE_BYTES: ${MCP_MAX_RESPONSE_BYTES:-262144}
+      MCP_MAX_TOOLS_PER_SERVER: ${MCP_MAX_TOOLS_PER_SERVER:-200}
+      MCP_UPSTREAM_SERVERS: ${MCP_UPSTREAM_SERVERS:-[]}
     ports:
       - "8080:8080"
     depends_on:
@@ -52,8 +58,8 @@ services:
   dashboard:
     build:
       context: ./apps/dashboard
-    environment:
-      VITE_GATEWAY_URL: http://localhost:8080
+      args:
+        VITE_GATEWAY_URL: ${VITE_GATEWAY_URL:-http://localhost:8080}
     ports:
       - "5173:5173"
     depends_on:

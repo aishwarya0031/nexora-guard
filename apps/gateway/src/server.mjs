@@ -9,6 +9,7 @@ import { ApprovalError, ApprovalInbox } from './approvals.mjs';
 import { SessionRecorder, replaySession } from './replay.mjs';
 import { SecurityGateway } from './gateway.mjs';
 import { createRuntimeStores } from './stores.mjs';
+import { McpUpstreamError, McpUpstreamManager, assertSafeIdentifier, assertSafeServerId } from './mcp-client.mjs';
 
 class HttpError extends Error {
   /**
@@ -19,6 +20,35 @@ class HttpError extends Error {
     super(message);
     this.statusCode = statusCode;
   }
+}
+
+const SAFE_ROUTE_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:@-]{0,127}$/;
+
+/**
+ * Safely decodes and validates a URL route parameter (rejects malformed percent-encoding,
+ * path traversal, slashes, null bytes, control chars, and excessive length).
+ * @param {string} rawSegment
+ * @param {string} label
+ * @returns {string}
+ */
+export function decodeRouteParam(rawSegment, label) {
+  let decoded;
+  try {
+    decoded = decodeURIComponent(rawSegment);
+  } catch {
+    throw new HttpError(`Malformed percent-encoded ${label} parameter`, 400);
+  }
+  if (
+    !decoded ||
+    decoded.includes('..') ||
+    decoded.includes('/') ||
+    decoded.includes('\\') ||
+    decoded.includes('\0') ||
+    !SAFE_ROUTE_ID_RE.test(decoded)
+  ) {
+    throw new HttpError(`Invalid ${label} parameter`, 400);
+  }
+  return decoded;
 }
 
 function setCors(req, res, allowedOrigins) {
@@ -133,6 +163,7 @@ export function createGatewayServer({
   approvalInbox,
   sessionRecorder,
   gateway,
+  upstreamManager = null,
   backends = {
     auditStore: 'in_memory',
     approvalInbox: 'in_memory',
@@ -147,7 +178,17 @@ export function createGatewayServer({
       return;
     }
 
-    const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+    const rawReqUrl = String(req.url || '/');
+    const rawPathname = rawReqUrl.split('?')[0];
+    if (/%2e%2e|%2f|%5c|%00|\.\./i.test(rawPathname)) {
+      return sendJson(res, 400, { error: 'Invalid characters or traversal sequence in request path' });
+    }
+    let url;
+    try {
+      url = new URL(rawReqUrl, `http://${req.headers.host || 'localhost'}`);
+    } catch {
+      return sendJson(res, 400, { error: 'Malformed request URL' });
+    }
 
     try {
       if (req.method === 'GET' && url.pathname === '/api/health') {
@@ -157,6 +198,7 @@ export function createGatewayServer({
           mode: config.upstreamMode,
           environment: config.nodeEnv,
           backends,
+          upstreams: upstreamManager ? upstreamManager.status() : [],
           auth: {
             agentAuthConfigured: authenticator.hasAgentCredentials(),
             adminAuthConfigured: authenticator.hasAdminCredentials(),
@@ -165,7 +207,57 @@ export function createGatewayServer({
         });
       }
 
+      if (req.method === 'GET' && url.pathname === '/api/tools') {
+        const principal =
+          authenticator.authenticateAdminHeaders(req.headers) ||
+          authenticator.authenticateAgentHeaders(req.headers);
+        if (!principal) {
+          return sendJson(res, 401, {
+            error: 'Unauthorized: invalid or missing Bearer token',
+          });
+        }
+        const discovered = upstreamManager ? upstreamManager.listTools() : [];
+        // Least privilege: agents only see non-denied tools; admins see full catalog.
+        const tools =
+          principal.role === 'admin'
+            ? discovered
+            : discovered.filter(
+                (t) =>
+                  policyEngine.evaluate({
+                    serverId: t.serverId,
+                    toolName: t.toolName,
+                    agentId: principal.id,
+                  }).action !== 'deny'
+              );
+        return sendJson(res, 200, {
+          mode: config.upstreamMode,
+          upstreams: upstreamManager ? upstreamManager.status() : [],
+          tools,
+        });
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/tools/refresh') {
+        const admin = requireAdminAuth(req, res, authenticator, config);
+        if (!admin) return;
+        if (!upstreamManager) {
+          return sendJson(res, 200, {
+            mode: config.upstreamMode,
+            diffs: [],
+            errors: [],
+            status: [],
+            tools: [],
+          });
+        }
+        const report = await upstreamManager.refreshAllTools();
+        return sendJson(res, 200, {
+          mode: config.upstreamMode,
+          ...report,
+        });
+      }
+
       if (req.method === 'GET' && url.pathname === '/api/metrics') {
+        const admin = requireAdminAuth(req, res, authenticator, config);
+        if (!admin) return;
         return sendJson(res, 200, gateway.getMetricsSnapshot());
       }
 
@@ -202,11 +294,16 @@ export function createGatewayServer({
         delete rawMetadata.authorization;
         delete rawMetadata.authToken;
 
+        const serverId = body.serverId.trim();
+        const toolName = body.toolName.trim();
+        assertSafeServerId(serverId);
+        assertSafeIdentifier(toolName, 'toolName');
+
         const result = await gateway.handleToolCall({
           sessionId: body.sessionId.trim(),
           agentId: agentPrincipal.id,
-          serverId: body.serverId.trim(),
-          toolName: body.toolName.trim(),
+          serverId,
+          toolName,
           args: body.args ?? {},
           approvalId:
             typeof body.approvalId === 'string' && body.approvalId.trim()
@@ -223,9 +320,11 @@ export function createGatewayServer({
             ? 202
             : result.decision === 'rate_limited'
               ? 429
-              : result.ok
-                ? 200
-                : 403;
+              : result.decision === 'upstream_error'
+                ? 502
+                : result.ok
+                  ? 200
+                  : 403;
         return sendJson(res, status, result);
       }
 
@@ -242,6 +341,7 @@ export function createGatewayServer({
       if (req.method === 'POST' && resolveMatch) {
         const admin = requireAdminAuth(req, res, authenticator, config);
         if (!admin) return;
+        const approvalId = decodeRouteParam(resolveMatch[1], 'approvalId');
 
         const body = await readJsonBody(req);
         if (!['approve', 'reject'].includes(body.decision)) {
@@ -257,7 +357,7 @@ export function createGatewayServer({
           });
         }
 
-        const resolved = await approvalInbox.resolve(resolveMatch[1], {
+        const resolved = await approvalInbox.resolve(approvalId, {
           decision: body.decision,
           reviewer: admin.id,
           note: typeof body.note === 'string' ? body.note : undefined,
@@ -297,7 +397,8 @@ export function createGatewayServer({
       if (req.method === 'POST' && replayMatch) {
         const admin = requireAdminAuth(req, res, authenticator, config);
         if (!admin) return;
-        const trace = sessionRecorder.get(replayMatch[1]);
+        const sessionId = decodeRouteParam(replayMatch[1], 'sessionId');
+        const trace = sessionRecorder.get(sessionId);
         if (!trace) return sendJson(res, 404, { error: 'Session trace not found' });
         const candidate = new SecurityGateway({
           policyEngine,
@@ -311,7 +412,7 @@ export function createGatewayServer({
 
       return sendJson(res, 404, { error: 'Not found' });
     } catch (err) {
-      if (err instanceof HttpError || err instanceof ApprovalError) {
+      if (err instanceof HttpError || err instanceof ApprovalError || err instanceof McpUpstreamError) {
         return sendJson(res, err.statusCode, { error: err.message });
       }
       return sendJson(res, 500, { error: 'Internal gateway error' });
@@ -337,6 +438,20 @@ async function startServer() {
   }
 
   const stores = await createRuntimeStores(config);
+  /** @type {McpUpstreamManager | null} */
+  let upstreamManager = null;
+  if (config.upstreamMode === 'mcp' || config.mcpUpstreamServers.length > 0) {
+    upstreamManager = new McpUpstreamManager(config.mcpUpstreamServers, {
+      defaultTimeoutMs: config.mcpRequestTimeoutMs,
+      maxResponseBytes: config.mcpMaxResponseBytes,
+      maxToolsPerServer: config.mcpMaxToolsPerServer,
+    });
+    const discovered = await upstreamManager.connectAll();
+    console.log(
+      `Connected to ${config.mcpUpstreamServers.length} upstream MCP server(s); discovered ${discovered.length} tool(s).`
+    );
+  }
+
   const sessionRecorder = new SessionRecorder();
   const gateway = new SecurityGateway({
     policyEngine,
@@ -345,6 +460,9 @@ async function startServer() {
     approvalInbox: stores.approvalInbox,
     sessionRecorder,
   });
+  if (upstreamManager) {
+    gateway.setDefaultUpstreamExecutor(upstreamManager.createGatewayExecutor(gateway));
+  }
 
   const server = createGatewayServer({
     config,
@@ -355,14 +473,27 @@ async function startServer() {
     approvalInbox: stores.approvalInbox,
     sessionRecorder,
     gateway,
+    upstreamManager,
     backends: stores.backends,
   });
 
+  let shuttingDown = false;
   const shutdown = async () => {
-    server.close(async () => {
-      await stores.close().catch(() => {});
-      process.exit(0);
-    });
+    if (shuttingDown) return;
+    shuttingDown = true;
+    const forceTimer = setTimeout(() => {
+      process.exit(1);
+    }, 10_000);
+    forceTimer.unref?.();
+
+    server.closeIdleConnections?.();
+    await new Promise((resolve) => server.close(() => resolve()));
+    if (upstreamManager) {
+      await upstreamManager.closeAll().catch(() => {});
+    }
+    await stores.close().catch(() => {});
+    clearTimeout(forceTimer);
+    process.exit(0);
   };
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);

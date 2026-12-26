@@ -69,7 +69,7 @@ return {1, max_requests - count - 1, 0}
 
 export class RedisRateLimiter {
   /**
-   * @param {{ eval: Function }} redisClient An ioredis-compatible client instance
+   * @param {{ eval: (...args: unknown[]) => Promise<unknown[]>; ping?: () => Promise<string> }} redisClient An ioredis-compatible client instance
    * @param {string} [prefix]
    */
   constructor(redisClient, prefix = 'aegis:rl:') {

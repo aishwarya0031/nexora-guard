@@ -121,9 +121,14 @@ export class JsonlAuditStore extends InMemoryAuditStore {
  * Requires the schema from infra/postgres/001_init.sql which installs a
  * BEFORE UPDATE OR DELETE trigger rejecting any mutation.
  */
+/**
+ * @typedef {{ query: (text: string, params?: unknown[]) => Promise<{ rows: Record<string, unknown>[] }>; release: () => void }} PgClientLike
+ * @typedef {{ query: (text: string, params?: unknown[]) => Promise<{ rows: Record<string, unknown>[] }>; connect: () => Promise<PgClientLike> }} PgPoolLike
+ */
+
 export class PostgresAuditStore {
   /**
-   * @param {{ query: (text: string, params?: unknown[]) => Promise<{ rows: any[] }> }} pool pg.Pool instance
+   * @param {PgPoolLike} pool pg.Pool instance
    */
   constructor(pool) {
     this.pool = pool;

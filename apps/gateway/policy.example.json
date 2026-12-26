@@ -8,6 +8,25 @@
   },
   "rules": [
     {
+      "server": "notes",
+      "tool": "search",
+      "action": "allow",
+      "riskLevel": "low",
+      "reason": "Read-only notes search allowed with injection scanning and PII/secret redaction",
+      "rateLimit": { "maxRequests": 60, "windowSeconds": 60 },
+      "redactOutput": true,
+      "scanOutputForInjection": true,
+      "quarantineOnHighInjection": true
+    },
+    {
+      "server": "notes",
+      "tool": "delete_*",
+      "action": "require_approval",
+      "riskLevel": "critical",
+      "reason": "Destructive note deletion requires human approval in inbox",
+      "rateLimit": { "maxRequests": 5, "windowSeconds": 60 }
+    },
+    {
       "server": "crm",
       "tool": "get_*",
       "action": "allow",

@@ -28,6 +28,37 @@ interface AuditEntry {
   redactions: { count: number };
 }
 
+interface UpstreamStatus {
+  id: string;
+  transport: string;
+  connected: boolean;
+  toolCount: number;
+  catalogVersion: number;
+  lastRefreshedAt: string | null;
+}
+
+interface DiscoveredTool {
+  name: string;
+  serverId: string;
+  toolName: string;
+  description: string;
+  schemaHash: string;
+}
+
+interface RefreshDiff {
+  serverId: string;
+  version: number;
+  added: string[];
+  removed: string[];
+  changed: string[];
+}
+
+interface RefreshError {
+  serverId: string;
+  code: string;
+  error: string;
+}
+
 interface Metrics {
   totalCalls: number;
   allowed: number;
@@ -39,33 +70,61 @@ interface Metrics {
 }
 
 export default function App() {
-  const [tab, setTab] = useState<'approvals' | 'audit'>('approvals');
+  const [tab, setTab] = useState<'approvals' | 'audit' | 'tools'>('approvals');
   const [token, setToken] = useState('');
   const [approvals, setApprovals] = useState<Approval[]>([]);
   const [audit, setAudit] = useState<AuditEntry[]>([]);
+  const [tools, setTools] = useState<DiscoveredTool[]>([]);
+  const [upstreams, setUpstreams] = useState<UpstreamStatus[]>([]);
+  const [refreshReport, setRefreshReport] = useState<{ diffs: RefreshDiff[]; errors: RefreshError[] } | null>(null);
   const [metrics, setMetrics] = useState<Metrics | null>(null);
   const [error, setError] = useState('');
 
   const headers = token ? { Authorization: `Bearer ${token}` } : undefined;
 
+  const clearProtectedState = useCallback(() => {
+    setMetrics(null);
+    setApprovals([]);
+    setAudit([]);
+    setTools([]);
+    setUpstreams([]);
+    setRefreshReport(null);
+  }, []);
+
   const refresh = useCallback(async () => {
+    if (!token) {
+      clearProtectedState();
+      setError('Enter an admin Bearer token to load metrics, approvals, audit logs, and MCP tools.');
+      return;
+    }
     setError('');
     try {
-      const [mRes, aRes, lRes] = await Promise.all([
-        fetch(`${GATEWAY_URL}/api/metrics`),
+      const [mRes, aRes, lRes, tRes] = await Promise.all([
+        fetch(`${GATEWAY_URL}/api/metrics`, { headers }),
         fetch(`${GATEWAY_URL}/api/approvals`, { headers }),
         fetch(`${GATEWAY_URL}/api/audit?limit=50`, { headers }),
+        fetch(`${GATEWAY_URL}/api/tools`, { headers }),
       ]);
+      if (mRes.status === 401 || aRes.status === 401 || lRes.status === 401 || tRes.status === 401) {
+        clearProtectedState();
+        setError('Unauthorized: provide a valid admin Bearer token (GATEWAY_ADMIN_TOKENS / GATEWAY_ADMIN_TOKEN).');
+        return;
+      }
       if (mRes.ok) setMetrics(await mRes.json());
       if (aRes.ok) setApprovals((await aRes.json()).approvals || []);
       if (lRes.ok) setAudit((await lRes.json()).entries || []);
-      if (!aRes.ok || !lRes.ok) {
-        setError('Protected endpoints require a valid admin Bearer token (GATEWAY_ADMIN_TOKENS / GATEWAY_ADMIN_TOKEN).');
+      if (tRes.ok) {
+        const data = await tRes.json();
+        setTools(data.tools || []);
+        setUpstreams(data.upstreams || []);
+      }
+      if (!mRes.ok || !aRes.ok || !lRes.ok || !tRes.ok) {
+        setError('Failed to fetch one or more protected gateway endpoints.');
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to reach gateway');
     }
-  }, [token]);
+  }, [token, clearProtectedState]);
 
   useEffect(() => {
     refresh();
@@ -74,7 +133,11 @@ export default function App() {
   }, [refresh]);
 
   async function resolveApproval(id: string, decision: 'approve' | 'reject') {
-    const res = await fetch(`${GATEWAY_URL}/api/approvals/${id}/resolve`, {
+    if (!token) {
+      setError('Admin Bearer token is required to resolve approvals.');
+      return;
+    }
+    const res = await fetch(`${GATEWAY_URL}/api/approvals/${encodeURIComponent(id)}/resolve`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -83,10 +146,39 @@ export default function App() {
       body: JSON.stringify({ decision }),
     });
     if (!res.ok) {
-      setError(`Failed to ${decision} ${id}`);
+      setError(`Failed to ${decision} ${id} (HTTP ${res.status})`);
       return;
     }
     await refresh();
+  }
+
+  async function refreshToolCatalog() {
+    if (!token) {
+      setError('Admin Bearer token is required to refresh the MCP tool catalog.');
+      return;
+    }
+    setError('');
+    try {
+      const res = await fetch(`${GATEWAY_URL}/api/tools/refresh`, {
+        method: 'POST',
+        headers,
+      });
+      if (res.status === 401) {
+        clearProtectedState();
+        setError('Unauthorized: valid admin Bearer token required to refresh MCP tools.');
+        return;
+      }
+      if (!res.ok) {
+        setError(`Failed to refresh MCP tool catalog (HTTP ${res.status})`);
+        return;
+      }
+      const data = await res.json();
+      setTools(data.tools || []);
+      setUpstreams(data.status || []);
+      setRefreshReport({ diffs: data.diffs || [], errors: data.errors || [] });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to refresh MCP tool catalog');
+    }
   }
 
   return (
@@ -154,6 +246,12 @@ export default function App() {
         >
           Audit Log ({audit.length})
         </button>
+        <button
+          className={`btn ${tab === 'tools' ? 'btn-approve' : 'btn-secondary'}`}
+          onClick={() => setTab('tools')}
+        >
+          MCP Tools ({tools.length})
+        </button>
       </div>
 
       {tab === 'approvals' ? (
@@ -191,7 +289,7 @@ export default function App() {
             ))
           )}
         </section>
-      ) : (
+      ) : tab === 'audit' ? (
         <section className="card" style={{ overflowX: 'auto' }}>
           <table>
             <thead>
@@ -225,6 +323,59 @@ export default function App() {
               ))}
             </tbody>
           </table>
+        </section>
+      ) : (
+        <section>
+          <div className="card" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
+            <div>
+              <strong>Connected Upstreams ({upstreams.length})</strong>
+              <div style={{ fontSize: '0.85rem', color: '#94a3b8' }}>
+                {upstreams.length === 0
+                  ? 'No live MCP upstreams connected (gateway may be running in mock mode).'
+                  : upstreams
+                      .map(
+                        (u) =>
+                          `${u.id} (${u.transport}, ${u.connected ? 'connected' : 'disconnected'}, v${u.catalogVersion}, ${u.toolCount} tools)`
+                      )
+                      .join(' · ')}
+              </div>
+            </div>
+            <button className="btn btn-secondary" onClick={refreshToolCatalog}>
+              Refresh Catalog
+            </button>
+          </div>
+
+          {refreshReport && (refreshReport.errors.length > 0 || refreshReport.diffs.some((d) => d.added.length || d.removed.length || d.changed.length)) && (
+            <div className="card">
+              <strong>Last Refresh Summary</strong>
+              <pre>{JSON.stringify(refreshReport, null, 2)}</pre>
+            </div>
+          )}
+
+          <div className="card" style={{ overflowX: 'auto' }}>
+            {tools.length === 0 ? (
+              <div style={{ color: '#94a3b8' }}>No discovered MCP tools.</div>
+            ) : (
+              <table>
+                <thead>
+                  <tr>
+                    <th>Tool</th>
+                    <th>Description</th>
+                    <th>Schema Hash</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {tools.map((tool) => (
+                    <tr key={tool.name}>
+                      <td><strong>{tool.name}</strong></td>
+                      <td>{tool.description || '—'}</td>
+                      <td><code>{tool.schemaHash.slice(0, 12)}</code></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
         </section>
       )}
     </div>

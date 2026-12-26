@@ -20,6 +20,17 @@ export interface AuthenticatedPrincipal {
   authMethod: 'bearer_token' | 'bearer_hash' | 'bound_stdio';
 }
 
+export interface McpUpstreamServerConfig {
+  id: string;
+  transport: 'stdio' | 'streamable_http';
+  command?: string;
+  args?: string[];
+  cwd?: string;
+  url?: string;
+  timeoutMs?: number;
+  envAllowlist?: string[];
+}
+
 export interface PolicyRule {
   server: string;
   tool: string;

@@ -19,6 +19,42 @@ const WEAK_PLACEHOLDER_TOKENS = new Set([
 ]);
 
 const MIN_PROD_TOKEN_LENGTH = 16;
+const SAFE_SERVER_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
+const FORBIDDEN_ENV_FORWARD_RE =
+  /^(GATEWAY_|DATABASE_URL$|REDIS_URL$|POSTGRES_|ALLOW_INSECURE_DEV_AUTH$)/i;
+
+/**
+ * Parses `MCP_UPSTREAM_SERVERS` JSON array configuration without leaking secret values.
+ * @param {string | undefined} rawJson
+ * @returns {import('./types.d.ts').McpUpstreamServerConfig[]}
+ */
+export function parseMcpUpstreamServers(rawJson) {
+  if (!rawJson || !rawJson.trim()) return [];
+  let parsed;
+  try {
+    parsed = JSON.parse(rawJson);
+  } catch {
+    throw new Error('Invalid JSON in MCP_UPSTREAM_SERVERS');
+  }
+  if (!Array.isArray(parsed)) {
+    throw new Error('MCP_UPSTREAM_SERVERS must be a JSON array');
+  }
+  return parsed.map((entry, idx) => {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+      throw new Error(`MCP_UPSTREAM_SERVERS[${idx}] must be an object`);
+    }
+    return /** @type {import('./types.d.ts').McpUpstreamServerConfig} */ ({
+      id: typeof entry.id === 'string' ? entry.id.trim() : '',
+      transport: entry.transport,
+      command: typeof entry.command === 'string' ? entry.command.trim() : undefined,
+      args: Array.isArray(entry.args) ? entry.args.map(String) : undefined,
+      cwd: typeof entry.cwd === 'string' ? entry.cwd.trim() : undefined,
+      url: typeof entry.url === 'string' ? entry.url.trim() : undefined,
+      timeoutMs: entry.timeoutMs !== undefined ? Number(entry.timeoutMs) : undefined,
+      envAllowlist: Array.isArray(entry.envAllowlist) ? entry.envAllowlist.map(String) : undefined,
+    });
+  });
+}
 
 /**
  * Loads runtime configuration from environment variables.
@@ -67,7 +103,11 @@ export function loadConfig(env = process.env) {
       .split(',')
       .map((s) => s.trim())
       .filter(Boolean),
-    upstreamMode: env.UPSTREAM_MODE || 'mock',
+    upstreamMode: String(env.UPSTREAM_MODE || 'mock').trim().toLowerCase(),
+    mcpRequestTimeoutMs: Number(env.MCP_REQUEST_TIMEOUT_MS || 10_000),
+    mcpMaxResponseBytes: Number(env.MCP_MAX_RESPONSE_BYTES || 262_144),
+    mcpMaxToolsPerServer: Number(env.MCP_MAX_TOOLS_PER_SERVER || 200),
+    mcpUpstreamServers: parseMcpUpstreamServers(env.MCP_UPSTREAM_SERVERS),
   };
 }
 
@@ -85,6 +125,61 @@ export function validateConfig(config, env = process.env) {
   }
   if (!Number.isFinite(config.approvalTtlMs) || config.approvalTtlMs <= 0) {
     errors.push(`Invalid APPROVAL_TTL_MS: ${config.approvalTtlMs}`);
+  }
+  if (!Number.isFinite(config.mcpRequestTimeoutMs) || config.mcpRequestTimeoutMs <= 0) {
+    errors.push(`Invalid MCP_REQUEST_TIMEOUT_MS: ${config.mcpRequestTimeoutMs}`);
+  }
+  if (!Number.isInteger(config.mcpMaxResponseBytes) || config.mcpMaxResponseBytes <= 0) {
+    errors.push(`Invalid MCP_MAX_RESPONSE_BYTES: ${config.mcpMaxResponseBytes}`);
+  }
+  if (!Number.isInteger(config.mcpMaxToolsPerServer) || config.mcpMaxToolsPerServer <= 0) {
+    errors.push(`Invalid MCP_MAX_TOOLS_PER_SERVER: ${config.mcpMaxToolsPerServer}`);
+  }
+  if (!['mock', 'mcp'].includes(config.upstreamMode)) {
+    errors.push(`Invalid UPSTREAM_MODE '${config.upstreamMode}': expected 'mock' or 'mcp'`);
+  }
+  if (config.upstreamMode === 'mcp' && config.mcpUpstreamServers.length === 0) {
+    errors.push('UPSTREAM_MODE=mcp requires at least one server in MCP_UPSTREAM_SERVERS');
+  }
+
+  const seenServerIds = new Set();
+  for (const srv of config.mcpUpstreamServers) {
+    if (!SAFE_SERVER_ID_RE.test(srv.id)) {
+      errors.push(`Invalid upstream MCP server id '${srv.id}'`);
+      continue;
+    }
+    if (seenServerIds.has(srv.id)) {
+      errors.push(`Duplicate upstream MCP server id '${srv.id}'`);
+    }
+    seenServerIds.add(srv.id);
+    if (!['stdio', 'streamable_http'].includes(srv.transport)) {
+      errors.push(`Upstream '${srv.id}' has unsupported transport '${String(srv.transport)}'`);
+    }
+    if (srv.transport === 'stdio' && !srv.command) {
+      errors.push(`Upstream '${srv.id}' stdio transport requires 'command'`);
+    }
+    if (srv.transport === 'streamable_http') {
+      try {
+        const parsed = new URL(srv.url || '');
+        if (!['http:', 'https:'].includes(parsed.protocol)) {
+          errors.push(`Upstream '${srv.id}' URL must use http: or https:`);
+        }
+        if (parsed.username || parsed.password) {
+          errors.push(`Upstream '${srv.id}' URL must not contain embedded credentials`);
+        }
+      } catch {
+        errors.push(`Upstream '${srv.id}' streamable_http transport requires a valid 'url'`);
+      }
+    }
+    if (srv.timeoutMs !== undefined && (!Number.isFinite(srv.timeoutMs) || srv.timeoutMs <= 0)) {
+      errors.push(`Upstream '${srv.id}' has invalid timeoutMs: ${srv.timeoutMs}`);
+    }
+    for (const key of srv.envAllowlist || []) {
+      const trimmed = String(key).trim();
+      if (FORBIDDEN_ENV_FORWARD_RE.test(trimmed)) {
+        errors.push(`Upstream '${srv.id}' envAllowlist cannot forward sensitive variable '${trimmed}'`);
+      }
+    }
   }
 
   if (config.isProduction) {
@@ -125,19 +220,15 @@ export function validateConfig(config, env = process.env) {
     if (legacyAdmin && WEAK_PLACEHOLDER_TOKENS.has(legacyAdmin)) {
       errors.push('GATEWAY_ADMIN_TOKEN uses a known placeholder value; rotate before running in production.');
     }
-    for (const [envName, creds] of [
-      ['GATEWAY_ADMIN_TOKENS', config.adminCredentials],
-      ['GATEWAY_AGENT_TOKENS', config.agentCredentials],
-    ]) {
-      if (!env[envName]) continue;
-      const rawMap = JSON.parse(env[envName]);
+    for (const envName of ['GATEWAY_ADMIN_TOKENS', 'GATEWAY_AGENT_TOKENS']) {
+      const rawValue = env[envName];
+      if (!rawValue) continue;
+      const rawMap = JSON.parse(rawValue);
       for (const [id, tok] of Object.entries(rawMap)) {
         if (typeof tok === 'string' && WEAK_PLACEHOLDER_TOKENS.has(tok.trim().toLowerCase())) {
           errors.push(`${envName} entry '${id}' uses a known placeholder token.`);
         }
       }
-      // Keep reference used for linter clarity
-      void creds;
     }
   }
 
