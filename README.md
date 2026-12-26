@@ -2,7 +2,7 @@
 
 An AI agent security and reliability gateway built around the Model Context Protocol (MCP). Every agent tool call authenticates to a verified principal and passes through a single deterministic pipeline enforcing rate limits, fail-closed permissions, human-in-the-loop approvals, prompt-injection guardrails, PII/secret redaction, tamper-evident append-only auditing, and replay-based regression tests.
 
-See [ARCHITECTURE.md](./ARCHITECTURE.md), [SECURITY_REVIEW.md](./SECURITY_REVIEW.md), [DEPLOYMENT_GUIDE.md](./DEPLOYMENT_GUIDE.md), [OPERATIONS_RUNBOOK.md](./OPERATIONS_RUNBOOK.md), [PROJECT_COMPLETION.md](./PROJECT_COMPLETION.md), [CHANGELOG.md](./CHANGELOG.md), and [CONTRIBUTING.md](./CONTRIBUTING.md).
+See [DEMO_GUIDE.md](./DEMO_GUIDE.md), [ARCHITECTURE.md](./ARCHITECTURE.md), [SECURITY_REVIEW.md](./SECURITY_REVIEW.md), [DEPLOYMENT_GUIDE.md](./DEPLOYMENT_GUIDE.md), [OPERATIONS_RUNBOOK.md](./OPERATIONS_RUNBOOK.md), [PROJECT_COMPLETION.md](./PROJECT_COMPLETION.md), [CHANGELOG.md](./CHANGELOG.md), and [CONTRIBUTING.md](./CONTRIBUTING.md).
 
 > **Readiness disclaimer:** Gateway unit, security, live-stdio MCP, live `streamable_http` MCP, external `startMcpStdioProxy()`, strict quarantine, agent-specific RBAC, atomic session ownership claiming, persistent multi-agent management, policy administration with global hard-deny floors, and mocked-driver Postgres/Redis contract tests (`59/59`) pass locally. Gateway typecheck (`0` diagnostics), dashboard production build (`0` errors), demo, attack eval (`30/30`, `0/15` false positives), and replay check (`3/3`) all pass. Live Docker Compose verification covers PostgreSQL 16 (running as restricted role `nexora_app` with append-only triggers on `audit_logs` and `session_traces`, least-privilege column grants on `agents` and `policy_rules`), Redis 7 rate limiting, and stdio MCP (`notes`). Remaining gaps before production deployment include OIDC/SSO for human admins and remote production TLS/network hardening.
 
@@ -214,6 +214,8 @@ docker compose up --build
 ```bash
 npm test                                    # 59 tests (gateway, Phase 1, MCP, Phase 2, quarantine, RBAC, traces, agents/policies)
 npm run demo                                # Malicious email -> CRM delete blocked -> rejected
+npm run demo:full                           # Full 6-scenario demo (isolated + live stdio MCP; see DEMO_GUIDE.md)
+npm run demo:reset                          # Safe demo cleanup helper (never resets live PostgreSQL volume)
 npm run eval                                # 30-attack / 15-benign starter suite
 npm run eval:replay                         # 3 deliberate regression checks (synthetic canaries)
 cd apps/gateway && npm run typecheck        # tsc --noEmit (checkJs)
