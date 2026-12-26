@@ -325,6 +325,18 @@ export function createGatewayServer({
                 : result.ok
                   ? 200
                   : 403;
+
+        if (result.decision === 'blocked_guardrail' && result.quarantined) {
+          return sendJson(res, 403, {
+            ok: false,
+            auditId: result.auditId,
+            decision: 'blocked_guardrail',
+            riskLevel: result.riskLevel,
+            reason: result.reason,
+            latencyMs: result.latencyMs,
+            quarantined: true,
+          });
+        }
         return sendJson(res, status, result);
       }
 

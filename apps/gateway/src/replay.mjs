@@ -173,7 +173,16 @@ export async function replaySession(trace, candidateGateway) {
     }
 
     // 2. Non-redaction guardrail detections (prompt injection, obfuscation)
-    const actualRuleIds = new Set(res.guardrailFlags.map((f) => f.ruleId));
+    // Read from candidate's audit record because strict quarantine strips findings from agent responses.
+    let auditGuardrailFlags = res.guardrailFlags;
+    if (res.quarantined && candidateGateway.auditStore && typeof candidateGateway.auditStore.list === 'function') {
+      const recent = await candidateGateway.auditStore.list({ limit: 50 });
+      const auditMatch = recent.find((entry) => entry.id === res.auditId);
+      if (auditMatch && Array.isArray(auditMatch.guardrailFlags)) {
+        auditGuardrailFlags = auditMatch.guardrailFlags;
+      }
+    }
+    const actualRuleIds = new Set(auditGuardrailFlags.map((f) => f.ruleId));
     for (const expectedRuleId of event.expectedGuardrailRuleIds) {
       if (expectedRuleId.startsWith('REDACT_')) continue;
       if (!actualRuleIds.has(expectedRuleId)) {

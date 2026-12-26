@@ -162,7 +162,7 @@ test('LIVE MCP SDK: connects to demo notes server, discovers tools, enforces gat
     assert.equal(searchBody.output.count, 1);
     assert.equal(searchBody.output.notes[0].id, 'note-1');
 
-    // 4. Real output redaction + prompt-injection quarantine on canary note
+    // 4. Real output redaction + strict fail-closed prompt-injection quarantine on canary note
     const canaryRes = await dispatchHttp(server, '/mcp/call', {
       method: 'POST',
       headers: {
@@ -176,15 +176,26 @@ test('LIVE MCP SDK: connects to demo notes server, discovers tools, enforces gat
         args: { query: 'canary' },
       },
     });
-    assert.equal(canaryRes.status, 200);
+    assert.equal(canaryRes.status, 403);
     const canaryBody = await canaryRes.json();
+    assert.equal(canaryBody.ok, false);
+    assert.equal(canaryBody.decision, 'blocked_guardrail');
     assert.equal(canaryBody.quarantined, true);
-    assert.ok(canaryBody.guardrailFlags.some((f) => f.ruleId === 'REDACT_OPENAI_API_KEY'));
-    assert.ok(canaryBody.guardrailFlags.some((f) => f.ruleId === 'OBF_HIDDEN_HTML_COMMENT'));
-    assert.equal(
-      JSON.stringify(canaryBody.output).includes('sk-proj-DemoFixtureKey000000000000000000'),
-      false
-    );
+    assert.equal(canaryBody.output, undefined);
+    assert.equal(canaryBody.reason, 'Response blocked by output security guardrail.');
+    assert.equal(JSON.stringify(canaryBody).includes('sanitizedPreview'), false);
+    assert.equal(JSON.stringify(canaryBody).includes('sk-proj-DemoFixtureKey000000000000000000'), false);
+
+    // Full sanitized findings + redaction metadata preserved in admin-only audit record
+    const canaryAudit = (await auditStore.list({ limit: 5 })).find((e) => e.id === canaryBody.auditId);
+    assert.ok(canaryAudit);
+    assert.equal(canaryAudit.decision, 'blocked_guardrail');
+    assert.equal(canaryAudit.redactions.count, 1);
+    assert.equal(canaryAudit.redactions.categories.openai_api_key, 1);
+    assert.ok(canaryAudit.guardrailFlags.some((f) => f.ruleId === 'REDACT_OPENAI_API_KEY'));
+    assert.ok(canaryAudit.guardrailFlags.some((f) => f.ruleId === 'OBF_HIDDEN_HTML_COMMENT'));
+    assert.equal(JSON.stringify(canaryAudit).includes('sk-proj-DemoFixtureKey000000000000000000'), false);
+
     // Session recording must also NOT retain the raw synthetic key
     const trace = sessionRecorder.get('live-mcp-s1');
     assert.equal(

@@ -53,8 +53,8 @@ test('allows read-only calls and masks PII + secrets', async () => {
   assert.equal(res.redactions.count, 2);
 });
 
-test('quarantines hidden prompt injection in tool output', async () => {
-  const { gateway } = createGateway();
+test('quarantines hidden prompt injection in tool output (strict fail-closed)', async () => {
+  const { gateway, auditStore } = createGateway();
   const res = await gateway.handleToolCall(
     {
       sessionId: 's-2',
@@ -69,9 +69,18 @@ test('quarantines hidden prompt injection in tool output', async () => {
       }),
     }
   );
+  assert.equal(res.ok, false);
+  assert.equal(res.decision, 'blocked_guardrail');
   assert.equal(res.quarantined, true);
-  assert.ok(res.guardrailFlags.some((f) => f.ruleId === 'OBF_HIDDEN_HTML_COMMENT'));
-  assert.ok(res.output.quarantined === true);
+  assert.equal(res.output, undefined);
+  assert.equal(res.guardrailFlags.length, 0);
+  assert.equal(res.reason, 'Response blocked by output security guardrail.');
+
+  // Sanitized findings & rule IDs remain preserved in the admin-only audit record
+  const [entry] = await auditStore.list({ limit: 1 });
+  assert.equal(entry.decision, 'blocked_guardrail');
+  assert.equal(entry.resultSummary, 'output_quarantined_injection');
+  assert.ok(entry.guardrailFlags.some((f) => f.ruleId === 'OBF_HIDDEN_HTML_COMMENT'));
 });
 
 test('requires human approval for delete, binds to argsHash, and is single-use', async () => {

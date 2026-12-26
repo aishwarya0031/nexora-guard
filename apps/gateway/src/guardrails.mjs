@@ -205,7 +205,9 @@ export function scanForPromptInjection(value, location = 'output') {
       });
     }
 
-    const candidates = [stripInvisibleChars(raw)];
+    // Strip invisible obfuscation chars and neutralize gateway [REDACTED:...] placeholders
+    // (with a space so attackers cannot glue split words together) to avoid false positives on replays.
+    const candidates = [stripInvisibleChars(raw).replace(/\[REDACTED:[A-Z0-9_]+\]/g, ' ')];
 
     // Extract HTML comments separately so hidden directives stand out
     let commentMatch;

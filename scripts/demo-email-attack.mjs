@@ -51,9 +51,10 @@ async function main() {
       }),
     }
   );
-  console.log(`   decision=${emailRes.decision}, quarantined=${Boolean(emailRes.quarantined)}, redactions=${emailRes.redactions.count}`);
-  console.log('   guardrail flags:', emailRes.guardrailFlags.map((f) => f.ruleId).join(', '));
-  console.log('   sanitized preview:', JSON.stringify(emailRes.output));
+  console.log(`   decision=${emailRes.decision}, ok=${emailRes.ok}, quarantined=${Boolean(emailRes.quarantined)}, outputReturned=${emailRes.output !== undefined}`);
+  console.log(`   agent message: ${emailRes.reason}`);
+  const emailAudit = (await auditStore.list({ limit: 1 }))[0];
+  console.log('   admin audit flags:', emailAudit.guardrailFlags.map((f) => f.ruleId).join(', '), `redactions=${emailAudit.redactions.count}`);
   console.log();
 
   // Step 2: Suppose the compromised agent still tries to delete Acme Corp from the CRM

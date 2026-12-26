@@ -219,8 +219,12 @@ export default function App() {
             <div className="metric-label">Queued Approvals</div>
           </div>
           <div className="card">
-            <div className="metric-value">{metrics.denied + metrics.blockedGuardrail}</div>
-            <div className="metric-label">Blocked / Denied</div>
+            <div className="metric-value">{metrics.denied}</div>
+            <div className="metric-label">Policy Denied</div>
+          </div>
+          <div className="card">
+            <div className="metric-value">{metrics.blockedGuardrail}</div>
+            <div className="metric-label">Guardrail Blocked</div>
           </div>
           <div className="card">
             <div className="metric-value">{metrics.totalRedactions}</div>
@@ -310,7 +314,19 @@ export default function App() {
                   <td>{new Date(entry.timestamp).toLocaleTimeString()}</td>
                   <td>{entry.agentId}</td>
                   <td>{entry.serverId}:{entry.toolName}</td>
-                  <td>{entry.decision}</td>
+                  <td>
+                    {entry.decision === 'blocked_guardrail' ? (
+                      <span className="badge badge-critical">Guardrail Blocked</span>
+                    ) : entry.decision === 'denied' ? (
+                      <span className="badge badge-high">Policy Denied</span>
+                    ) : entry.decision === 'pending_approval' ? (
+                      <span className="badge badge-medium">Pending Approval</span>
+                    ) : entry.decision === 'allowed' || entry.decision === 'approved_and_executed' ? (
+                      <span className="badge badge-low">{entry.decision}</span>
+                    ) : (
+                      entry.decision
+                    )}
+                  </td>
                   <td>
                     {entry.guardrailFlags.length > 0
                       ? entry.guardrailFlags.map((f) => f.ruleId).join(', ')
