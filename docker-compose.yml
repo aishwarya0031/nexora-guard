@@ -1,0 +1,63 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: aegis
+      POSTGRES_USER: aegis
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./infra/postgres/001_init.sql:/docker-entrypoint-initdb.d/001_init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U aegis -d aegis"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    command: ["redis-server", "--appendonly", "yes"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  gateway:
+    build:
+      context: ./apps/gateway
+    environment:
+      NODE_ENV: ${NODE_ENV:-production}
+      PORT: "8080"
+      HOST: "0.0.0.0"
+      DATABASE_URL: postgres://aegis:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/aegis
+      REDIS_URL: redis://redis:6379
+      GATEWAY_ADMIN_TOKENS: ${GATEWAY_ADMIN_TOKENS:-}
+      GATEWAY_ADMIN_TOKEN_HASHES: ${GATEWAY_ADMIN_TOKEN_HASHES:-}
+      GATEWAY_AGENT_TOKENS: ${GATEWAY_AGENT_TOKENS:-}
+      GATEWAY_AGENT_TOKEN_HASHES: ${GATEWAY_AGENT_TOKEN_HASHES:-}
+      ALLOWED_ORIGINS: http://localhost:5173,http://localhost:3000
+    ports:
+      - "8080:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  dashboard:
+    build:
+      context: ./apps/dashboard
+    environment:
+      VITE_GATEWAY_URL: http://localhost:8080
+    ports:
+      - "5173:5173"
+    depends_on:
+      - gateway
+
+volumes:
+  pgdata:

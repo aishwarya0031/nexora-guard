@@ -1,0 +1,16 @@
+{
+  "name": "aegis-mcp-gateway",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev:gateway": "node apps/gateway/src/server.mjs",
+    "test": "node --test tests/gateway.test.mjs tests/security-hardening.test.mjs",
+    "demo": "node scripts/demo-email-attack.mjs",
+    "eval": "node evals/run-eval.mjs",
+    "eval:replay": "node evals/run-replay-check.mjs"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

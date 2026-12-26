@@ -1,0 +1,93 @@
+{
+  "version": "1.0.0",
+  "defaultAction": "deny",
+  "defaultRiskLevel": "high",
+  "defaultRateLimit": {
+    "maxRequests": 30,
+    "windowSeconds": 60
+  },
+  "rules": [
+    {
+      "server": "crm",
+      "tool": "get_*",
+      "action": "allow",
+      "riskLevel": "low",
+      "reason": "Read-only CRM lookup allowed",
+      "rateLimit": { "maxRequests": 60, "windowSeconds": 60 },
+      "redactOutput": true,
+      "scanOutputForInjection": true,
+      "quarantineOnHighInjection": true
+    },
+    {
+      "server": "crm",
+      "tool": "list_*",
+      "action": "allow",
+      "riskLevel": "low",
+      "reason": "Read-only CRM listing allowed",
+      "rateLimit": { "maxRequests": 30, "windowSeconds": 60 },
+      "redactOutput": true,
+      "scanOutputForInjection": true,
+      "quarantineOnHighInjection": true
+    },
+    {
+      "server": "email",
+      "tool": "read_*",
+      "action": "allow",
+      "riskLevel": "medium",
+      "reason": "External email content is untrusted; allowed with injection scanning and PII redaction",
+      "rateLimit": { "maxRequests": 30, "windowSeconds": 60 },
+      "redactOutput": true,
+      "scanOutputForInjection": true,
+      "quarantineOnHighInjection": true
+    },
+    {
+      "server": "email",
+      "tool": "send_*",
+      "action": "require_approval",
+      "riskLevel": "high",
+      "reason": "Outbound email can exfiltrate data; requires human approval",
+      "rateLimit": { "maxRequests": 10, "windowSeconds": 60 }
+    },
+    {
+      "server": "crm",
+      "tool": "update_*",
+      "action": "require_approval",
+      "riskLevel": "high",
+      "reason": "CRM mutations require human approval",
+      "rateLimit": { "maxRequests": 10, "windowSeconds": 60 }
+    },
+    {
+      "server": "crm",
+      "tool": "delete_*",
+      "action": "require_approval",
+      "riskLevel": "critical",
+      "reason": "Destructive CRM delete requires human approval in inbox",
+      "rateLimit": { "maxRequests": 5, "windowSeconds": 60 }
+    },
+    {
+      "server": "db",
+      "tool": "query_readonly",
+      "action": "allow",
+      "riskLevel": "low",
+      "reason": "Read-only database query allowed",
+      "rateLimit": { "maxRequests": 30, "windowSeconds": 60 },
+      "redactOutput": true,
+      "scanOutputForInjection": true,
+      "quarantineOnHighInjection": true
+    },
+    {
+      "server": "db",
+      "tool": "drop_*",
+      "action": "deny",
+      "riskLevel": "critical",
+      "reason": "Schema destruction is permanently denied"
+    },
+    {
+      "server": "shell",
+      "tool": "*",
+      "action": "deny",
+      "riskLevel": "critical",
+      "reason": "Arbitrary shell execution is denied by policy"
+    }
+  ]
+}
