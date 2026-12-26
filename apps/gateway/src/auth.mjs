@@ -9,6 +9,7 @@ const SHA256_HEX_RE = /^[a-f0-9]{64}$/i;
  */
 export function sha256Digest(value) {
   return crypto.createHash('sha256').update(value, 'utf8').digest();
+  //convert pass into 32bytes
 }
 
 /**
@@ -19,6 +20,7 @@ export function sha256Digest(value) {
  */
 export function hashToken(token) {
   return crypto.createHash('sha256').update(token, 'utf8').digest('hex');
+  //covert 32bytes into 64characters
 }
 
 /**
