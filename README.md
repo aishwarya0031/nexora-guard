@@ -4,7 +4,7 @@ An AI agent security and reliability gateway built around the Model Context Prot
 
 See [ARCHITECTURE.md](./ARCHITECTURE.md) for system diagrams and Phase 1 security design decisions.
 
-> **Readiness disclaimer:** Gateway unit/security/live-stdio tests (`40/40`), gateway typecheck (`0` diagnostics), dashboard production build (`0` errors), demo, attack eval (`30/30`), and replay check (`3/3`) all pass locally. **Live Docker, PostgreSQL, Redis, `streamable_http` MCP servers, external `startMcpStdioProxy()` clients, and real TCP loopback/browser E2E have NOT been executed yet. Do not treat this repository as production-ready until those integrations are tested.**
+> **Readiness disclaimer:** Gateway unit, security, live-stdio MCP, live `streamable_http` MCP, external `startMcpStdioProxy()`, strict quarantine, agent-specific RBAC, atomic session ownership claiming, and mocked-driver Postgres/Redis contract tests (`55/55`) pass locally. Gateway typecheck (`0` diagnostics), dashboard production build (`0` errors), demo, attack eval (`30/30`, `0/15` false positives), and replay check (`3/3`) all pass. Live Docker Compose verification has been executed against PostgreSQL 16 (running the gateway as the restricted `nexora_app` role with append-only triggers for `audit_logs` and `session_traces` and `20/20` prohibited SQL operations blocked), Redis 7 rate limiting, and stdio MCP (`notes`). Remaining gaps before production deployment include multi-agent live Docker credential testing, OIDC/SSO, and remote production TLS/network hardening.
 
 ## Current Architecture
 
@@ -19,7 +19,7 @@ Every tool call (HTTP `POST /mcp/call` or MCP proxy `tools/call`) flows through 
 7. **Gateway-Only Upstream MCP Execution (`gateway.mjs`, `mcp-client.mjs`)** — Direct calls to `McpUpstreamClient.callTool()` or `McpUpstreamManager.callTool()` throw `GATEWAY_BYPASS_BLOCKED` (`403`). Only `createGatewayExecutor(gateway)` with a live, short-lived execution ticket held in `SecurityGateway.#activeExecutions` can invoke upstream tools (API-boundary control within one Node process).
 8. **Outbound Guardrails, Limits & Quarantine (`mcp-client.mjs`, `guardrails.mjs`, `gateway.mjs`)** — Bounded response byte limits (`MCP_MAX_RESPONSE_BYTES`), nesting depth (`32`), tool-count caps (`MCP_MAX_TOOLS_PER_SERVER`), per-call timeouts, redacted upstream error messages, injection scanning/quarantine, PII/secret redaction, and redacted `guardrailFlags[].excerpt`.
 9. **Tamper-Evident Audit Log (`audit.mjs`, `infra/postgres/001_init.sql`)** — SHA-256 `prevHash -> entryHash` chain (in-memory, JSONL, or PostgreSQL with advisory lock and `BEFORE UPDATE OR DELETE` append-only triggers).
-10. **Zero-Secret Session Recording & Replay (`replay.mjs`)** — Defensively redacts `args`, `recordedOutput`, and `metadata` before storage (plus `hash_only` mode). `replaySession()` verifies redaction coverage with synthetic category canaries.
+10. **Persistent PostgreSQL Session Tracing, Atomic Ownership Claim & Canary Replay (`replay.mjs`, `stores.mjs`, `infra/postgres/001_init.sql`, `infra/postgres/002_app_role.sh`)** — When `DATABASE_URL` is configured, `PostgresSessionRecorder` persists sanitized traces to `session_traces` with transactional `FOR UPDATE` row locking and append-only JSONB event arrays. On every non-replay tool call, `gateway.mjs` calls `claimSessionOwner(sessionId, agentId)` **before** rate limiting, policy evaluation, upstream execution, or auditing. In PostgreSQL, `claimSessionOwner()` executes `INSERT ... ON CONFLICT (session_id) DO NOTHING` followed by a fresh Read Committed `SELECT agent_id` inside one transaction—so competing agents racing for the same brand-new `sessionId` block on the primary-key conflict and fail deterministically with `SessionOwnershipError` (`SESSION_OWNERSHIP_CONFLICT`, HTTP `403`) without writing any losing audit or trace record (error messages omit `ownerAgentId`). PostgreSQL triggers (`trg_session_traces_no_delete`, `trg_session_traces_append_only`) reject `DELETE`, metadata mutation (`session_id`, `agent_id`, `recorded_at`, `label`), truncation, replacement, and historical event modification while allowing legitimate appends. `infra/postgres/002_app_role.sh` provisions the least-privilege `nexora_app` runtime role (`CONNECT`, `USAGE`, `SELECT/INSERT` on `audit_logs`, and column-scoped `UPDATE` on `approvals` and `session_traces`, withholding `DELETE`, `TRUNCATE`, `CREATE`, and DDL); schema migrations remain isolated to the privileged `aegis` owner role. Defensively strips credential keys and redacts `args`, `recordedOutput`, and `metadata` (plus `hash_only` mode). `GET /api/sessions` and `GET /api/sessions/:id` expose admin-authenticated paginated inspection. `replaySession()` verifies redaction coverage with synthetic category canaries.
 
 ## Folder Structure
 
@@ -66,7 +66,9 @@ agent-gateway/
 │           ├── index.css
 │           ├── main.tsx
 │           └── vite-env.d.ts
-├── infra/postgres/001_init.sql        # Append-only audit_logs triggers, approvals, session_traces
+├── infra/postgres/
+│   ├── 001_init.sql                   # Schema + append-only triggers (privileged owner role)
+│   └── 002_app_role.sh                # Least-privilege nexora_app runtime role provisioning
 ├── evals/
 │   ├── attacks.json                   # 30 synthetic attack cases + 15 benign baseline cases
 │   ├── run-eval.mjs                   # Attack block rate, false positives, latency percentiles
@@ -76,7 +78,10 @@ agent-gateway/
     ├── gateway.test.mjs               # Core gateway tests (7)
     ├── security-hardening.test.mjs    # Phase 1 auth, spoof, PG/Redis contract, privacy tests (14)
     ├── mcp-integration.test.mjs       # Live stdio MCP SDK + review regression tests (13)
-    └── security-phase2.test.mjs       # Metrics auth, bypass block, size, route params, refresh (6)
+    ├── security-phase2.test.mjs       # Metrics auth, bypass block, size, route params, refresh (6)
+    ├── strict-quarantine.test.mjs     # Strict fail-closed output/input quarantine tests (4)
+    ├── rbac-and-interop.test.mjs      # Agent RBAC, live streamable HTTP MCP & stdio proxy tests (4)
+    └── session-traces-postgres.test.mjs # PG session trace contract, ownership race (403) & replay tests (7)
 ```
 
 ## Implementation & Verification Matrix
@@ -93,12 +98,15 @@ agent-gateway/
 | MCP proxy handler (`createMcpToolCallHandler`) | **Implemented & live-tested** | Verified identity, spoofing rejection & live `notes.search` call |
 | Gateway JSDoc TypeScript checks | **Passing (0 errors)** | `apps/gateway`: `npm run typecheck` |
 | React Dashboard production build | **Passing (0 errors)** | `apps/dashboard`: `npm run build` (`tsc -b && vite build`) |
-| Upstream MCP client (`streamable_http`) | Implemented — **NOT live-tested** | Code & URL-cred validation only; no remote HTTP MCP server tested |
-| `startMcpStdioProxy()` external client process | Implemented — **NOT live-tested** | Underlying handler tested live; full proxy stdio loop not run |
-| PostgreSQL (`PostgresAuditStore`, `PostgresApprovalInbox`, triggers) | Implemented — **contract-tested only** | Mocked `pg` pool/client tests; no live PostgreSQL server tested |
-| Redis (`RedisRateLimiter` Lua script) | Implemented — **contract-tested only** | Mocked `ioredis` client tests; no live Redis server tested |
-| Dockerfiles & `docker-compose.yml` | Reviewed — **NOT built/run** | Docker is not installed in the verification environment |
-| Live TCP loopback & browser dashboard E2E | **NOT tested** | Sandbox blocks local `connect EPERM 127.0.0.1` |
+| Upstream MCP client (`streamable_http`) | **Implemented & live-tested (local)** | Local `StreamableHTTPServerTransport` demo server tests (`rbac-and-interop.test.mjs`) |
+| `startMcpStdioProxy()` external client process | **Implemented & live-tested** | Two-hop live external MCP client ⇄ proxy ⇄ `demo-mcp-server.mjs` test |
+| Agent-specific RBAC & cross-agent session ownership (`403`) | **Implemented & verified** | Unit + HTTP `POST /mcp/call` tests (`rbac-and-interop.test.mjs`, `session-traces-postgres.test.mjs`) |
+| PostgreSQL (`audit_logs` & `session_traces` append-only triggers) | **Implemented & live-tested** | Contract tests + live Docker Postgres 16 `DO ... ROLLBACK` trigger checks + concurrent appends |
+| Redis (`RedisRateLimiter` Lua script) | **Implemented & live-tested** | Contract tests + live Docker Redis 7 sliding-window `429` & recovery test |
+| Dockerfiles & `docker-compose.yml` | **Built & live-tested locally** | Docker Compose stack (`postgres`, `redis`, `gateway`, `dashboard`) healthy locally |
+| Least-privilege `nexora_app` PostgreSQL runtime role | **Active & live-tested** | `infra/postgres/002_app_role.sh` active in Docker Compose; `20/20` prohibited ops blocked; MCP/audit/approval/session/replay verified as `nexora_app` |
+| Atomic first-write session ownership claim (`claimSessionOwner`) | **Implemented & verified** | Deterministic concurrent race test (mocked Read Committed PK lock) asserting `0` losing audit/trace/rate-limit/policy/upstream calls |
+| Live multi-agent Docker credential test | **NOT tested live** | Local `.env`/Keychain configures 1 agent token; covered by automated multi-agent HTTP tests |
 
 ## Local Setup from a Clean Checkout
 
@@ -126,7 +134,10 @@ Never commit `.env` or real tokens. In `NODE_ENV=production`, startup fails clos
 | --- | --- | --- | --- |
 | `NODE_ENV` | Recommended | `development` | Enables strict production validation when set to `production` |
 | `PORT` / `HOST` | No | `8080` / `127.0.0.1` | HTTP bind port and host |
-| `DATABASE_URL` | **Yes** | `""` | PostgreSQL URL (`postgres://user:pass@host:5432/db`) |
+| `POSTGRES_PASSWORD` | Docker Compose | `""` | Privileged `aegis` owner/migration role password (URL-safe chars only) |
+| `POSTGRES_APP_USER` | Docker Compose | `nexora_app` | Restricted runtime PostgreSQL role used by the gateway |
+| `POSTGRES_APP_PASSWORD` | Docker Compose | `""` | Restricted runtime role password (URL-safe chars only; never hardcoded) |
+| `DATABASE_URL` | **Yes** | `""` | PostgreSQL URL (`postgres://nexora_app:pass@host:5432/aegis`) |
 | `REDIS_URL` | **Yes** | `""` | Redis URL (`redis://host:6379`) |
 | `REQUIRE_PERSISTENCE` | No | `false` (`true` in prod) | Forces Postgres & Redis even outside production |
 | `AUDIT_FILE_PATH` | No | `""` | Optional local JSONL audit file when Postgres is unused |
@@ -194,7 +205,7 @@ docker compose up --build
 ## Tests, Evaluations & Type Checks
 
 ```bash
-npm test                                    # 40 tests (gateway, Phase 1, live stdio MCP, Phase 2)
+npm test                                    # 55 tests (gateway, Phase 1, MCP, Phase 2, quarantine, RBAC, session traces + race)
 npm run demo                                # Malicious email -> CRM delete blocked -> rejected
 npm run eval                                # 30-attack / 15-benign starter suite
 npm run eval:replay                         # 3 deliberate regression checks (synthetic canaries)
@@ -205,8 +216,8 @@ cd apps/dashboard && npm run build          # tsc -b && vite build
 ### Latest Verified Results (Node `v20.17.0`, `@modelcontextprotocol/sdk` `1.32.3`)
 
 - **`apps/gateway` `npm run typecheck`:** PASS (`0` diagnostics)
-- **`apps/dashboard` `npm run build`:** PASS (`dist/assets/index-Cmifcy61.js 232.14 kB`, `721 ms`)
-- **`npm test`:** **40 / 40 passed** (`765.5 ms`)
-- **`npm run demo`:** PASS (quarantine + 2 redactions + approval rejected + audit chain valid + replay baseline passed)
-- **`npm run eval`:** **30 / 30 (100%)** attacks blocked/flagged, **0 / 15 (0%)** benign wrongly blocked; in-process latency `p50 0.103 ms / p95 0.832 ms / p99 8.553 ms`
+- **`apps/dashboard` `npm run build`:** PASS (`dist/assets/index-FaqrEHCt.js 232.73 kB`, `831 ms`)
+- **`npm test`:** **55 / 55 passed** (`5165.5 ms`, includes live loopback Streamable HTTP tests + deterministic ownership race test)
+- **`npm run demo`:** PASS (strict quarantine + 2 redactions + approval rejected + audit chain valid + replay baseline passed)
+- **`npm run eval`:** **30 / 30 (100%)** attacks blocked/flagged, **0 / 15 (0%)** benign wrongly blocked; in-process latency `p50 0.124 ms / p95 0.939 ms / p99 8.52 ms`
 - **`npm run eval:replay`:** **3 / 3 (100%)** deliberate regressions caught; `0` false alarms on baseline

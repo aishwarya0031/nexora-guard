@@ -280,7 +280,19 @@ export async function startMcpStdioProxy({
   );
 
   server.setRequestHandler(ListToolsRequestSchema, async () => {
-    const tools = await resolveTools();
+    const allTools = await resolveTools();
+    // Least privilege for bound single-agent stdio transports: hide denied tools.
+    const tools =
+      boundIdentity && gateway?.policyEngine
+        ? allTools.filter(
+            (t) =>
+              gateway.policyEngine.evaluate({
+                serverId: t.serverId,
+                toolName: t.toolName,
+                agentId: boundIdentity.id,
+              }).action !== 'deny'
+          )
+        : allTools;
     return {
       tools: tools.map((t) => ({
         name: t.name,

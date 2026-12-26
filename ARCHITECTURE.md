@@ -2,7 +2,7 @@
 
 NEXORA GUARD sits between AI agents and real company tools/data over HTTP and the Model Context Protocol (MCP). Every tool call must authenticate to a verified agent principal and pass through one deterministic pipeline before reaching any upstream system; every tool response is scanned and redacted before returning to the model.
 
-> **Status disclaimer:** Phase 1 security hardening is implemented in code and verified with unit, in-process HTTP handler, and mocked-driver contract tests. **It is not yet verified against live PostgreSQL, live Redis, Docker Compose, or `@modelcontextprotocol/sdk` transport processes, and should not be claimed production-ready until those end-to-end checks pass.**
+> **Status disclaimer:** Security hardening, strict fail-closed quarantine, agent-specific RBAC, atomic first-write session ownership claiming (`SessionOwnershipError` / HTTP `403`), PostgreSQL append-only triggers for both `audit_logs` and `session_traces`, and least-privilege `nexora_app` runtime database access are implemented and verified by automated tests (`55/55`) and live Docker Compose checks against PostgreSQL 16, Redis 7, and stdio MCP (`notes`). This repository is not yet production-ready: multi-agent live Docker credential testing, OIDC/SSO, and remote deployment TLS/network hardening remain outstanding.
 
 ## High-Level System Architecture
 
@@ -59,8 +59,22 @@ flowchart LR
 
 ## Remaining Limitations
 
-- **Live infra verification pending:** No Docker, PostgreSQL, Redis, or `@modelcontextprotocol/sdk` package installation was available during Phase 1 verification. Postgres and Redis stores are verified with mocked-driver contract tests only.
-- **Session traces in memory:** `session_traces` table exists in `infra/postgres/001_init.sql`, but a `PostgresSessionRecorder` is not yet wired into `stores.mjs`.
-- **Token-based auth vs. OIDC/SSO & RBAC:** Current admin/agent authentication uses static Bearer tokens (or SHA-256 hashes). Per-tool/per-tenant RBAC, token rotation APIs, and OIDC/SSO for human reviewers remain future phases.
+- **Atomic Cross-Agent Session Ownership (`replay.mjs`, `gateway.mjs`, `server.mjs`):**
+  - Both `SessionRecorder` and `PostgresSessionRecorder` expose `claimSessionOwner(sessionId, agentId)` (and read-only `assertSessionOwner()`). Mismatches throw a typed `SessionOwnershipError` (`code: 'SESSION_OWNERSHIP_CONFLICT'`, `statusCode: 403`) whose message omits `ownerAgentId`.
+  - `SecurityGateway.handleToolCall()` calls `claimSessionOwner()` **before** rate limiting, policy evaluation, upstream tool execution, and `auditStore.append()`.
+  - In PostgreSQL, `claimSessionOwner()` runs `INSERT ... ON CONFLICT (session_id) DO NOTHING` followed by a fresh Read Committed `SELECT agent_id FROM session_traces WHERE session_id = $1` inside one transaction. Competing agents targeting the same brand-new `sessionId` block on the primary-key conflict until the winner commits, then read the winning `agent_id` and abort with HTTP `403`—preventing losing agents from writing audit or trace records. Concurrent requests from the **same** agent succeed and serialize appends cleanly via `FOR UPDATE`.
+  - `server.mjs` maps `SessionOwnershipError` to **HTTP `403`**.
+- **PostgreSQL Session Trace Integrity & Least-Privilege Role (`infra/postgres/001_init.sql`, `infra/postgres/002_app_role.sh`):**
+  - `enforce_session_trace_integrity()` installs `trg_session_traces_no_delete` and `trg_session_traces_append_only`.
+  - Rejects `DELETE`, modifications to immutable columns (`session_id`, `agent_id`, `recorded_at`, `label`), non-array `events`, truncation/same-length replacement (`new_len <= old_len`), and mutations of any existing element `events[0..old_len-1]`, while permitting legitimate appends (`events = events || $2::jsonb`).
+  - Tradeoff: the PL/pgSQL prefix loop runs in `O(n)` relative to existing events per append. For very large long-lived sessions (10k+ events), migrating events to a normalized append-only `session_trace_events` child table with a `BEFORE UPDATE OR DELETE` trigger will keep appends `O(1)`.
+  - `infra/postgres/002_app_role.sh` activates the restricted `nexora_app` role (`LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT`), revokes `PUBLIC` access on database/schema/tables/default privileges, and grants only:
+    - `CONNECT` on DB `aegis` and `USAGE` on schema `public` (no `CREATE`).
+    - `SELECT, INSERT` on `audit_logs`.
+    - `SELECT, INSERT, UPDATE (status, resolved_at, resolved_by, resolution_note)` on `approvals`.
+    - `SELECT, INSERT, UPDATE (events)` on `session_traces`.
+  - Schema initialization, trigger updates, and migrations remain isolated to the privileged `aegis` owner role. Verified live: `20/20` prohibited SQL operations (including `DELETE`, `TRUNCATE`, `UPDATE` on historical/immutable columns, `ALTER TABLE ... DISABLE TRIGGER`, `DROP TRIGGER`, `CREATE TABLE`, `DROP TABLE`, and `CREATE ROLE`) are rejected under `nexora_app`.
+- **Live infra verification status:** Local Docker Compose verification covers PostgreSQL 16 (running gateway as `nexora_app` with `audit_logs` + `session_traces` triggers, approvals, session recording, replay, and restart persistence), Redis 7 sliding-window rate limiting, stdio MCP (`notes`), local `streamable_http` MCP, and two-hop `startMcpStdioProxy()`. Multi-agent cross-session races are verified via deterministic automated concurrency tests (local `.env`/Keychain configures a single agent token).
+- **Token-based auth vs. OIDC/SSO:** Current admin/agent authentication uses static Bearer tokens (or SHA-256 hashes). Token rotation APIs, multi-tenant isolation, and OIDC/SSO for human reviewers remain future phases.
 - **Heuristic guardrails:** Regex/obfuscation detection is a fast first layer, not a complete semantic prompt-injection defense; strict permissions and human approval remain the primary boundary.
 - **Metrics in memory:** Gateway latency/count metrics in `SecurityGateway` are process-local rather than exported to Prometheus/OTel.

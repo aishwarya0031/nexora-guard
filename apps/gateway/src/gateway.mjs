@@ -29,7 +29,7 @@ export class SecurityGateway {
    * @param {InMemoryRateLimiter | import('./rate-limiter.mjs').RedisRateLimiter} [deps.rateLimiter]
    * @param {InMemoryAuditStore | import('./audit.mjs').JsonlAuditStore | import('./audit.mjs').PostgresAuditStore} [deps.auditStore]
    * @param {import('./approvals.mjs').ApprovalInbox | import('./approvals.mjs').PostgresApprovalInbox} [deps.approvalInbox]
-   * @param {SessionRecorder} [deps.sessionRecorder]
+   * @param {import('./replay.mjs').SessionRecorder | import('./replay.mjs').PostgresSessionRecorder} [deps.sessionRecorder]
    * @param {(req: import('./types.d.ts').ToolCallRequest, executionTicket?: object) => Promise<unknown>} [deps.defaultUpstreamExecutor]
    */
   constructor(deps) {
@@ -64,6 +64,17 @@ export class SecurityGateway {
    */
   async handleToolCall(req, options = {}) {
     const start = performance.now();
+    // Atomically claim or verify session ownership BEFORE rate limiting, policy evaluation,
+    // upstream execution, or auditing so concurrent competing agents cannot race to write
+    // audit or trace records for the same brand-new sessionId.
+    if (!options.disableRecording) {
+      if (typeof this.sessionRecorder.claimSessionOwner === 'function') {
+        await this.sessionRecorder.claimSessionOwner(req.sessionId, req.agentId);
+      } else if (typeof this.sessionRecorder.assertSessionOwner === 'function') {
+        await this.sessionRecorder.assertSessionOwner(req.sessionId, req.agentId);
+      }
+    }
+
     const args = req.args ?? {};
     const argsHash = computeApprovalBindingHash({
       agentId: req.agentId,
@@ -123,7 +134,7 @@ export class SecurityGateway {
       });
 
       if (!options.disableRecording) {
-        this.sessionRecorder.recordEvent({
+        await this.sessionRecorder.recordEvent({
           sessionId: req.sessionId,
           agentId: req.agentId,
           serverId: req.serverId,

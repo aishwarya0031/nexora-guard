@@ -6,7 +6,7 @@
   "scripts": {
     "dev:gateway": "node apps/gateway/src/server.mjs",
     "demo:mcp-server": "node apps/gateway/src/demo-mcp-server.mjs",
-    "test": "node --test tests/gateway.test.mjs tests/security-hardening.test.mjs tests/mcp-integration.test.mjs tests/security-phase2.test.mjs tests/strict-quarantine.test.mjs",
+    "test": "node --test tests/gateway.test.mjs tests/security-hardening.test.mjs tests/mcp-integration.test.mjs tests/security-phase2.test.mjs tests/strict-quarantine.test.mjs tests/rbac-and-interop.test.mjs tests/session-traces-postgres.test.mjs",
     "demo": "node scripts/demo-email-attack.mjs",
     "eval": "node evals/run-eval.mjs",
     "eval:replay": "node evals/run-replay-check.mjs"

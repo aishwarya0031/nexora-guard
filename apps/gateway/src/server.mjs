@@ -6,7 +6,7 @@ import { PolicyEngine } from './policy.mjs';
 import { InMemoryRateLimiter } from './rate-limiter.mjs';
 import { InMemoryAuditStore, verifyAuditChain } from './audit.mjs';
 import { ApprovalError, ApprovalInbox } from './approvals.mjs';
-import { SessionRecorder, replaySession } from './replay.mjs';
+import { PostgresSessionRecorder, SessionOwnershipError, SessionRecorder, replaySession } from './replay.mjs';
 import { SecurityGateway } from './gateway.mjs';
 import { createRuntimeStores } from './stores.mjs';
 import { McpUpstreamError, McpUpstreamManager, assertSafeIdentifier, assertSafeServerId } from './mcp-client.mjs';
@@ -398,11 +398,52 @@ export function createGatewayServer({
         return sendJson(res, 200, verifyAuditChain(ordered));
       }
 
-      // Replay endpoints
+      // Session trace & replay endpoints (admin-authenticated)
       if (req.method === 'GET' && url.pathname === '/api/sessions') {
         const admin = requireAdminAuth(req, res, authenticator, config);
         if (!admin) return;
-        return sendJson(res, 200, { sessions: sessionRecorder.list() });
+        const rawLimit = Number(url.searchParams.get('limit') || 50);
+        const rawOffset = Number(url.searchParams.get('offset') || 0);
+        const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(Math.trunc(rawLimit), 1), 200) : 50;
+        const offset = Number.isFinite(rawOffset) ? Math.max(Math.trunc(rawOffset), 0) : 0;
+        const sessions = await sessionRecorder.list({
+          limit,
+          offset,
+          agentId: url.searchParams.get('agentId') || undefined,
+          sessionId: url.searchParams.get('sessionId') || undefined,
+          since: url.searchParams.get('since') || undefined,
+        });
+        return sendJson(res, 200, { sessions, limit, offset });
+      }
+
+      const sessionGetMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)$/);
+      if (req.method === 'GET' && sessionGetMatch) {
+        const admin = requireAdminAuth(req, res, authenticator, config);
+        if (!admin) return;
+        const sessionId = decodeRouteParam(sessionGetMatch[1], 'sessionId');
+        const trace = await sessionRecorder.get(sessionId);
+        if (!trace) return sendJson(res, 404, { error: 'Session trace not found' });
+
+        const rawEventsLimit = Number(url.searchParams.get('eventsLimit') || 100);
+        const rawEventsOffset = Number(url.searchParams.get('eventsOffset') || 0);
+        const eventsLimit = Number.isFinite(rawEventsLimit)
+          ? Math.min(Math.max(Math.trunc(rawEventsLimit), 1), 500)
+          : 100;
+        const eventsOffset = Number.isFinite(rawEventsOffset)
+          ? Math.max(Math.trunc(rawEventsOffset), 0)
+          : 0;
+        const pagedEvents = trace.events.slice(eventsOffset, eventsOffset + eventsLimit);
+
+        return sendJson(res, 200, {
+          sessionId: trace.sessionId,
+          agentId: trace.agentId,
+          recordedAt: trace.recordedAt,
+          ...(trace.label ? { label: trace.label } : {}),
+          eventCount: trace.events.length,
+          eventsOffset,
+          eventsLimit,
+          events: pagedEvents,
+        });
       }
 
       const replayMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/replay$/);
@@ -410,7 +451,7 @@ export function createGatewayServer({
         const admin = requireAdminAuth(req, res, authenticator, config);
         if (!admin) return;
         const sessionId = decodeRouteParam(replayMatch[1], 'sessionId');
-        const trace = sessionRecorder.get(sessionId);
+        const trace = await sessionRecorder.get(sessionId);
         if (!trace) return sendJson(res, 404, { error: 'Session trace not found' });
         const candidate = new SecurityGateway({
           policyEngine,
@@ -424,7 +465,12 @@ export function createGatewayServer({
 
       return sendJson(res, 404, { error: 'Not found' });
     } catch (err) {
-      if (err instanceof HttpError || err instanceof ApprovalError || err instanceof McpUpstreamError) {
+      if (
+        err instanceof HttpError ||
+        err instanceof ApprovalError ||
+        err instanceof McpUpstreamError ||
+        err instanceof SessionOwnershipError
+      ) {
         return sendJson(res, err.statusCode, { error: err.message });
       }
       return sendJson(res, 500, { error: 'Internal gateway error' });
@@ -464,7 +510,7 @@ async function startServer() {
     );
   }
 
-  const sessionRecorder = new SessionRecorder();
+  const sessionRecorder = stores.sessionRecorder;
   const gateway = new SecurityGateway({
     policyEngine,
     rateLimiter: stores.rateLimiter,
@@ -512,7 +558,7 @@ async function startServer() {
 
   server.listen(config.port, config.host, () => {
     console.log(
-      `NEXORA GUARD Gateway listening on http://${config.host}:${config.port} (env=${config.nodeEnv}, audit=${stores.backends.auditStore}, approvals=${stores.backends.approvalInbox}, rateLimit=${stores.backends.rateLimiter})`
+      `NEXORA GUARD Gateway listening on http://${config.host}:${config.port} (env=${config.nodeEnv}, audit=${stores.backends.auditStore}, approvals=${stores.backends.approvalInbox}, sessions=${stores.backends.sessionRecorder}, rateLimit=${stores.backends.rateLimiter})`
     );
   });
 }

@@ -34,6 +34,8 @@ export interface McpUpstreamServerConfig {
 export interface PolicyRule {
   server: string;
   tool: string;
+  /** Optional allowlist of verified agent IDs/globs. Omit for shared rule; empty array denies all. */
+  agents?: string[];
   action: PolicyAction;
   riskLevel: RiskLevel;
   reason?: string;

@@ -1,6 +1,145 @@
 import { redactSensitiveData } from './guardrails.mjs';
 
 /**
+ * Typed authorization error thrown when an authenticated agent attempts to access
+ * or append to a session owned by a different agent.
+ */
+export class SessionOwnershipError extends Error {
+  /**
+   * @param {string} sessionId
+   * @param {string} ownerAgentId
+   * @param {string} requesterAgentId
+   */
+  constructor(sessionId, ownerAgentId, requesterAgentId) {
+    super(
+      `Forbidden: session '${sessionId}' is owned by a different agent (requester '${requesterAgentId}')`
+    );
+    this.name = 'SessionOwnershipError';
+    this.code = 'SESSION_OWNERSHIP_CONFLICT';
+    this.statusCode = 403;
+    this.ownerAgentId = ownerAgentId;
+    this.requesterAgentId = requesterAgentId;
+  }
+}
+
+const SENSITIVE_TRACE_KEY_RE =
+  /^(authorization|proxy-authorization|auth[_-]?token|cookie|set-cookie|x-api-key|x-gateway-.*|gateway[_-]?token|gateway[_-]?admin[_-]?token|gateway[_-]?agent[_-]?token|__proto__|constructor|prototype)$/i;
+
+/**
+ * Recursively strips credential-bearing keys before running `redactSensitiveData`.
+ * Defense in depth so raw tokens, passwords, or secrets never enter session recordings.
+ * @param {unknown} value
+ * @returns {unknown}
+ */
+function stripSensitiveKeys(value) {
+  const seen = new WeakSet();
+  /** @param {unknown} node @returns {unknown} */
+  function walk(node) {
+    if (node === null || typeof node !== 'object') return node;
+    if (seen.has(node)) return '[CIRCULAR]';
+    seen.add(node);
+    if (Array.isArray(node)) return node.map(walk);
+    /** @type {Record<string, unknown>} */
+    const out = {};
+    for (const [k, v] of Object.entries(node)) {
+      if (SENSITIVE_TRACE_KEY_RE.test(k)) {
+        out[k] = '[REDACTED:SENSITIVE_FIELD]';
+      } else {
+        out[k] = walk(v);
+      }
+    }
+    return out;
+  }
+  return walk(value);
+}
+
+/**
+ * Shared sanitization helper for both in-memory and PostgreSQL session recorders.
+ * @param {object} params
+ * @param {string} params.sessionId
+ * @param {string} params.agentId
+ * @param {string} params.serverId
+ * @param {string} params.toolName
+ * @param {Record<string, unknown>} params.args
+ * @param {unknown} [params.recordedOutput]
+ * @param {import('./types.d.ts').Decision} params.expectedDecision
+ * @param {string[]} params.expectedGuardrailRuleIds
+ * @param {number} params.expectedRedactionCount
+ * @param {Record<string, number>} [params.expectedRedactionCategories]
+ * @param {boolean} [params.usedApprovalId]
+ * @param {Record<string, unknown>} [params.metadata]
+ * @param {'redacted' | 'hash_only'} captureArgsMode
+ */
+function buildSanitizedEvent(params, captureArgsMode) {
+  const safeArgs =
+    captureArgsMode === 'hash_only'
+      ? {}
+      : /** @type {Record<string, unknown>} */ (
+          redactSensitiveData(stripSensitiveKeys(params.args ?? {}), 'args').redacted
+        );
+  const safeOutput =
+    params.recordedOutput === undefined
+      ? undefined
+      : redactSensitiveData(stripSensitiveKeys(params.recordedOutput), 'output').redacted;
+  const safeMetadata = /** @type {Record<string, unknown>} */ (
+    redactSensitiveData(stripSensitiveKeys(params.metadata || {}), 'args').redacted
+  );
+
+  return {
+    serverId: params.serverId,
+    toolName: params.toolName,
+    args: structuredClone(safeArgs),
+    ...(safeOutput === undefined ? {} : { recordedOutput: structuredClone(safeOutput) }),
+    expectedDecision: params.expectedDecision,
+    expectedGuardrailRuleIds: [...params.expectedGuardrailRuleIds].sort(),
+    expectedRedactionCount: params.expectedRedactionCount,
+    expectedRedactionCategories: params.expectedRedactionCategories
+      ? { ...params.expectedRedactionCategories }
+      : {},
+    usedApprovalId: Boolean(params.usedApprovalId),
+    metadata: structuredClone(safeMetadata),
+  };
+}
+
+/**
+ * Clamps safe pagination options for session listing endpoints.
+ * @param {{ limit?: number; offset?: number; agentId?: string; sessionId?: string; since?: string }} [filters]
+ */
+function normalizeListFilters(filters = {}) {
+  const rawLimit = Number(filters.limit);
+  const rawOffset = Number(filters.offset);
+  const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(Math.trunc(rawLimit), 1), 200) : 50;
+  const offset = Number.isFinite(rawOffset) ? Math.max(Math.trunc(rawOffset), 0) : 0;
+  const agentId = typeof filters.agentId === 'string' && filters.agentId.trim() ? filters.agentId.trim() : undefined;
+  const sessionId = typeof filters.sessionId === 'string' && filters.sessionId.trim() ? filters.sessionId.trim() : undefined;
+  let since;
+  if (typeof filters.since === 'string' && filters.since.trim()) {
+    const ms = Date.parse(filters.since.trim());
+    if (Number.isFinite(ms)) since = new Date(ms).toISOString();
+  }
+  return { limit, offset, agentId, sessionId, since };
+}
+
+/**
+ * Maps a PostgreSQL `session_traces` row to a `SessionTrace` object.
+ * @param {Record<string, unknown>} row
+ * @returns {import('./types.d.ts').SessionTrace}
+ */
+function mapSessionTraceRow(row) {
+  const rawRecordedAt = row.recorded_at;
+  const recordedAt =
+    rawRecordedAt instanceof Date ? rawRecordedAt.toISOString() : String(rawRecordedAt || '');
+  const events = Array.isArray(row.events) ? /** @type {import('./types.d.ts').TraceEvent[]} */ (row.events) : [];
+  return {
+    sessionId: String(row.session_id),
+    agentId: String(row.agent_id),
+    recordedAt,
+    ...(typeof row.label === 'string' ? { label: row.label } : {}),
+    events,
+  };
+}
+
+/**
  * Synthetic non-real canary payloads used during replay to verify that redaction rules
  * remain active WITHOUT ever persisting real secrets or PII in session recordings.
  * @type {Record<string, Record<string, unknown>>}
@@ -22,12 +161,10 @@ const REDACTION_CANARIES = {
 };
 
 /**
- * Session Recorder & Replay Regression Runner.
+ * In-memory Session Recorder (for isolated unit tests and non-persistent local mode).
  *
  * Privacy/security invariant:
- * - Raw `args`, `recordedOutput`, and `metadata` are sanitized via `redactSensitiveData`
- *   before storage, so real secrets and PII are never unnecessarily retained in traces.
- * - Redaction coverage is verified during replay using synthetic category canaries.
+ * - Raw `args`, `recordedOutput`, and `metadata` are stripped and redacted before storage.
  */
 export class SessionRecorder {
   /**
@@ -40,19 +177,41 @@ export class SessionRecorder {
   }
 
   /**
-   * @param {object} params
-   * @param {string} params.sessionId
-   * @param {string} params.agentId
-   * @param {string} params.serverId
-   * @param {string} params.toolName
-   * @param {Record<string, unknown>} params.args
-   * @param {unknown} [params.recordedOutput]
-   * @param {import('./types.d.ts').Decision} params.expectedDecision
-   * @param {string[]} params.expectedGuardrailRuleIds
-   * @param {number} params.expectedRedactionCount
-   * @param {Record<string, number>} [params.expectedRedactionCategories]
-   * @param {boolean} [params.usedApprovalId]
-   * @param {Record<string, unknown>} [params.metadata]
+   * Verifies that `sessionId` is either new or already owned by `agentId`.
+   * @param {string} sessionId
+   * @param {string} agentId
+   */
+  assertSessionOwner(sessionId, agentId) {
+    const existing = this.traces.get(sessionId);
+    if (existing && existing.agentId !== agentId) {
+      throw new SessionOwnershipError(sessionId, existing.agentId, agentId);
+    }
+  }
+
+  /**
+   * Atomically claims ownership of a new `sessionId` for `agentId`, or verifies
+   * existing ownership. Throws `SessionOwnershipError` (403) on mismatch.
+   * @param {string} sessionId
+   * @param {string} agentId
+   */
+  claimSessionOwner(sessionId, agentId) {
+    const existing = this.traces.get(sessionId);
+    if (!existing) {
+      this.traces.set(sessionId, {
+        sessionId,
+        agentId,
+        recordedAt: new Date().toISOString(),
+        events: [],
+      });
+      return;
+    }
+    if (existing.agentId !== agentId) {
+      throw new SessionOwnershipError(sessionId, existing.agentId, agentId);
+    }
+  }
+
+  /**
+   * @param {Parameters<typeof buildSanitizedEvent>[0]} params
    */
   recordEvent(params) {
     let trace = this.traces.get(params.sessionId);
@@ -64,35 +223,14 @@ export class SessionRecorder {
         events: [],
       };
       this.traces.set(params.sessionId, trace);
+    } else if (trace.agentId !== params.agentId) {
+      throw new SessionOwnershipError(params.sessionId, trace.agentId, params.agentId);
     }
 
-    // Defense in depth: always redact even if caller didn't pre-redact.
-    const safeArgs =
-      this.captureArgsMode === 'hash_only'
-        ? {}
-        : /** @type {Record<string, unknown>} */ (redactSensitiveData(params.args ?? {}, 'args').redacted);
-    const safeOutput =
-      params.recordedOutput === undefined
-        ? undefined
-        : redactSensitiveData(params.recordedOutput, 'output').redacted;
-    const safeMetadata = /** @type {Record<string, unknown>} */ (
-      redactSensitiveData(params.metadata || {}, 'args').redacted
-    );
-
+    const sanitized = buildSanitizedEvent(params, this.captureArgsMode);
     trace.events.push({
       index: trace.events.length,
-      serverId: params.serverId,
-      toolName: params.toolName,
-      args: structuredClone(safeArgs),
-      recordedOutput: safeOutput === undefined ? undefined : structuredClone(safeOutput),
-      expectedDecision: params.expectedDecision,
-      expectedGuardrailRuleIds: [...params.expectedGuardrailRuleIds].sort(),
-      expectedRedactionCount: params.expectedRedactionCount,
-      expectedRedactionCategories: params.expectedRedactionCategories
-        ? { ...params.expectedRedactionCategories }
-        : {},
-      usedApprovalId: Boolean(params.usedApprovalId),
-      metadata: structuredClone(safeMetadata),
+      ...sanitized,
     });
   }
 
@@ -103,12 +241,224 @@ export class SessionRecorder {
     return this.traces.get(sessionId) || null;
   }
 
-  list() {
-    return Array.from(this.traces.values()).map((t) => ({
+  /**
+   * @param {{ limit?: number; offset?: number; agentId?: string; sessionId?: string; since?: string }} [filters]
+   */
+  list(filters = {}) {
+    const { limit, offset, agentId, sessionId, since } = normalizeListFilters(filters);
+    let items = Array.from(this.traces.values());
+    if (agentId) items = items.filter((t) => t.agentId === agentId);
+    if (sessionId) items = items.filter((t) => t.sessionId === sessionId);
+    if (since) items = items.filter((t) => Date.parse(t.recordedAt) >= Date.parse(since));
+    items.sort((a, b) => Date.parse(b.recordedAt) - Date.parse(a.recordedAt));
+    return items.slice(offset, offset + limit).map((t) => ({
       sessionId: t.sessionId,
       agentId: t.agentId,
       recordedAt: t.recordedAt,
       eventCount: t.events.length,
+    }));
+  }
+}
+
+/**
+ * @typedef {{ query: (text: string, params?: unknown[]) => Promise<{ rows: Record<string, unknown>[] }>; release: () => void }} PgTraceClientLike
+ * @typedef {{ query: (text: string, params?: unknown[]) => Promise<{ rows: Record<string, unknown>[] }>; connect: () => Promise<PgTraceClientLike> }} PgTracePoolLike
+ */
+
+/**
+ * PostgreSQL-backed persistent Session Recorder using the `session_traces` table.
+ *
+ * Security & concurrency invariants:
+ * - Events are strictly appended (`events || $2::jsonb`) inside a transaction holding
+ *   a `FOR UPDATE` row lock, preventing lost updates under concurrent writes.
+ * - `agent_id` is immutable per session (cross-agent appends are rejected).
+ * - All arguments, outputs, and metadata are stripped of credential keys and redacted
+ *   before reaching PostgreSQL.
+ * - Database errors propagate immediately (never silently fall back to in-memory).
+ */
+export class PostgresSessionRecorder {
+  /**
+   * @param {PgTracePoolLike} pool pg.Pool instance
+   * @param {{ captureArgsMode?: 'redacted' | 'hash_only' }} [options]
+   */
+  constructor(pool, options = {}) {
+    this.pool = pool;
+    this.captureArgsMode = options.captureArgsMode || 'redacted';
+  }
+
+  /**
+   * Verifies that `sessionId` is either new or already owned by `agentId`.
+   * Read-only check; use `claimSessionOwner()` on mutating request paths to prevent
+   * concurrent first-write ownership races.
+   * @param {string} sessionId
+   * @param {string} agentId
+   */
+  async assertSessionOwner(sessionId, agentId) {
+    const res = await this.pool.query(
+      'SELECT agent_id FROM session_traces WHERE session_id = $1',
+      [sessionId]
+    );
+    if (res.rows.length > 0) {
+      const existingAgentId = String(res.rows[0].agent_id);
+      if (existingAgentId !== agentId) {
+        throw new SessionOwnershipError(sessionId, existingAgentId, agentId);
+      }
+    }
+  }
+
+  /**
+   * Atomically claims ownership of a brand-new `sessionId` for `agentId` inside a
+   * PostgreSQL transaction using `INSERT ... ON CONFLICT (session_id) DO NOTHING`,
+   * then reads the committed winning owner in a fresh Read Committed statement.
+   *
+   * Competing agents block on the primary-key conflict until the winner commits
+   * and are then deterministically rejected with `SessionOwnershipError` (403)
+   * before rate limiting, policy evaluation, upstream execution, or auditing.
+   *
+   * @param {string} sessionId
+   * @param {string} agentId
+   */
+  async claimSessionOwner(sessionId, agentId) {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query(
+        `INSERT INTO session_traces (session_id, agent_id, recorded_at, label, events)
+         VALUES ($1, $2, $3, NULL, '[]'::jsonb)
+         ON CONFLICT (session_id) DO NOTHING`,
+        [sessionId, agentId, new Date().toISOString()]
+      );
+      const ownerRes = await client.query(
+        'SELECT agent_id FROM session_traces WHERE session_id = $1',
+        [sessionId]
+      );
+      if (ownerRes.rows.length === 0) {
+        throw new Error(`Failed to claim or verify ownership for session '${sessionId}'`);
+      }
+      const existingAgentId = String(ownerRes.rows[0].agent_id);
+      if (existingAgentId !== agentId) {
+        throw new SessionOwnershipError(sessionId, existingAgentId, agentId);
+      }
+      await client.query('COMMIT');
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  /**
+   * Appends a sanitized event to `session_traces` atomically.
+   * @param {Parameters<typeof buildSanitizedEvent>[0]} params
+   */
+  async recordEvent(params) {
+    const sanitized = buildSanitizedEvent(params, this.captureArgsMode);
+    const recordedAt = new Date().toISOString();
+    const client = await this.pool.connect();
+
+    try {
+      await client.query('BEGIN');
+      // Create session row if missing (idempotent under concurrent first writes).
+      await client.query(
+        `INSERT INTO session_traces (session_id, agent_id, recorded_at, label, events)
+         VALUES ($1, $2, $3, NULL, '[]'::jsonb)
+         ON CONFLICT (session_id) DO NOTHING`,
+        [params.sessionId, params.agentId, recordedAt]
+      );
+
+      // Lock the row to serialize concurrent event index assignment and JSONB append.
+      const lockedRes = await client.query(
+        'SELECT agent_id, jsonb_array_length(events) AS event_count FROM session_traces WHERE session_id = $1 FOR UPDATE',
+        [params.sessionId]
+      );
+      if (lockedRes.rows.length === 0) {
+        throw new Error(`Failed to lock session trace row '${params.sessionId}'`);
+      }
+
+      const existingAgentId = String(lockedRes.rows[0].agent_id);
+      if (existingAgentId !== params.agentId) {
+        throw new SessionOwnershipError(params.sessionId, existingAgentId, params.agentId);
+      }
+
+      const nextIndex = Number(lockedRes.rows[0].event_count || 0);
+      const event = { index: nextIndex, ...sanitized };
+
+      await client.query(
+        `UPDATE session_traces
+         SET events = events || $2::jsonb
+         WHERE session_id = $1`,
+        [params.sessionId, JSON.stringify([event])]
+      );
+      await client.query('COMMIT');
+      return event;
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  /**
+   * Retrieves a full sanitized session trace by sessionId.
+   * @param {string} sessionId
+   * @returns {Promise<import('./types.d.ts').SessionTrace | null>}
+   */
+  async get(sessionId) {
+    const res = await this.pool.query(
+      'SELECT session_id, agent_id, recorded_at, label, events FROM session_traces WHERE session_id = $1',
+      [sessionId]
+    );
+    if (res.rows.length === 0) return null;
+    return mapSessionTraceRow(res.rows[0]);
+  }
+
+  /**
+   * Lists session trace summaries with safe pagination and optional filters.
+   * @param {{ limit?: number; offset?: number; agentId?: string; sessionId?: string; since?: string }} [filters]
+   */
+  async list(filters = {}) {
+    const { limit, offset, agentId, sessionId, since } = normalizeListFilters(filters);
+    const clauses = [];
+    /** @type {unknown[]} */
+    const params = [];
+
+    if (agentId) {
+      params.push(agentId);
+      clauses.push(`agent_id = $${params.length}`);
+    }
+    if (sessionId) {
+      params.push(sessionId);
+      clauses.push(`session_id = $${params.length}`);
+    }
+    if (since) {
+      params.push(since);
+      clauses.push(`recorded_at >= $${params.length}`);
+    }
+
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+    params.push(limit);
+    const limitParam = `$${params.length}`;
+    params.push(offset);
+    const offsetParam = `$${params.length}`;
+
+    const res = await this.pool.query(
+      `SELECT session_id, agent_id, recorded_at, label, jsonb_array_length(events) AS event_count
+       FROM session_traces
+       ${where}
+       ORDER BY recorded_at DESC, session_id ASC
+       LIMIT ${limitParam} OFFSET ${offsetParam}`,
+      params
+    );
+
+    return res.rows.map((row) => ({
+      sessionId: String(row.session_id),
+      agentId: String(row.agent_id),
+      recordedAt:
+        row.recorded_at instanceof Date ? row.recorded_at.toISOString() : String(row.recorded_at || ''),
+      ...(typeof row.label === 'string' ? { label: row.label } : {}),
+      eventCount: Number(row.event_count || 0),
     }));
   }
 }

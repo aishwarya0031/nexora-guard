@@ -55,9 +55,19 @@ export function computeApprovalBindingHash({ agentId, serverId, toolName, args }
   });
 }
 
+function matchesAgents(allowedAgents, agentId) {
+  if (allowedAgents === undefined) return true;
+  if (!Array.isArray(allowedAgents) || allowedAgents.length === 0) return false;
+  if (typeof agentId !== 'string' || !agentId.trim()) return false;
+  const cleanAgentId = agentId.trim();
+  return allowedAgents.some((pattern) => typeof pattern === 'string' && matchesPattern(pattern, cleanAgentId));
+}
+
 /**
- * Policy engine implementing fail-closed permissions:
- * - explicit rule match wins (first specific match in policy order)
+ * Policy engine implementing fail-closed permissions with optional agent-specific RBAC:
+ * - agent-scoped rules (`rule.agents` present) take precedence over generic rules
+ * - within each tier, first matching rule wins in policy order
+ * - empty `agents: []` matches no agent (fail-closed)
  * - fallback uses policy.defaultAction (recommended: 'deny')
  */
 export class PolicyEngine {
@@ -67,6 +77,15 @@ export class PolicyEngine {
   constructor(policy) {
     if (!policy || !Array.isArray(policy.rules)) {
       throw new Error('Invalid policy configuration: missing rules array');
+    }
+    for (let i = 0; i < policy.rules.length; i += 1) {
+      const rule = policy.rules[i];
+      if (
+        rule.agents !== undefined &&
+        (!Array.isArray(rule.agents) || rule.agents.some((a) => typeof a !== 'string' || !a.trim()))
+      ) {
+        throw new Error(`Invalid policy rule at index ${i}: 'agents' must be an array of non-empty strings`);
+      }
     }
     this.policy = policy;
   }
@@ -78,12 +97,25 @@ export class PolicyEngine {
   evaluate(request) {
     const serverId = String(request.serverId || '');
     const toolName = String(request.toolName || '');
+    const agentId = typeof request.agentId === 'string' ? request.agentId.trim() : '';
 
-    const rule = this.policy.rules.find(
-      (candidate) =>
-        matchesPattern(candidate.server, serverId) &&
-        matchesPattern(candidate.tool, toolName)
-    );
+    const toolMatches = (candidate) =>
+      matchesPattern(candidate.server, serverId) &&
+      matchesPattern(candidate.tool, toolName);
+
+    // Prefer explicit agent-scoped rules so one agent's rule cannot be shadowed by a generic rule.
+    const rule =
+      this.policy.rules.find(
+        (candidate) =>
+          candidate.agents !== undefined &&
+          matchesAgents(candidate.agents, agentId) &&
+          toolMatches(candidate)
+      ) ||
+      this.policy.rules.find(
+        (candidate) =>
+          candidate.agents === undefined &&
+          toolMatches(candidate)
+      );
 
     if (rule) {
       return {
@@ -94,14 +126,14 @@ export class PolicyEngine {
         redactOutput: rule.redactOutput !== false,
         scanOutputForInjection: rule.scanOutputForInjection !== false,
         quarantineOnHighInjection: rule.quarantineOnHighInjection === true,
-        matchedRule: `${rule.server}:${rule.tool}`,
+        matchedRule: rule.agents !== undefined ? `${rule.server}:${rule.tool}[agent]` : `${rule.server}:${rule.tool}`,
       };
     }
 
     return {
       action: this.policy.defaultAction || 'deny',
       riskLevel: this.policy.defaultRiskLevel || 'high',
-      reason: `No rule matched ${serverId}:${toolName}; applying default action '${this.policy.defaultAction || 'deny'}'`,
+      reason: `No rule matched ${serverId}:${toolName} for agent '${agentId || 'unknown'}'; applying default action '${this.policy.defaultAction || 'deny'}'`,
       rateLimit: this.policy.defaultRateLimit,
       redactOutput: true,
       scanOutputForInjection: true,
