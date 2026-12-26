@@ -2,6 +2,8 @@ import { InMemoryAuditStore, JsonlAuditStore, PostgresAuditStore } from './audit
 import { ApprovalInbox, PostgresApprovalInbox } from './approvals.mjs';
 import { InMemoryRateLimiter, RedisRateLimiter } from './rate-limiter.mjs';
 import { PostgresSessionRecorder, SessionRecorder } from './replay.mjs';
+import { InMemoryAgentRegistry, PostgresAgentRegistry } from './agents.mjs';
+import { InMemoryPolicyStore, PostgresPolicyStore } from './policy-store.mjs';
 
 /**
  * Initializes runtime persistence and rate-limiting backends from config.
@@ -26,11 +28,17 @@ export async function createRuntimeStores(config, overrides = {}) {
   let rateLimiter;
   /** @type {SessionRecorder | PostgresSessionRecorder} */
   let sessionRecorder;
+  /** @type {InMemoryAgentRegistry | PostgresAgentRegistry} */
+  let agentRegistry;
+  /** @type {InMemoryPolicyStore | PostgresPolicyStore} */
+  let policyStore;
 
   let auditBackend = 'in_memory';
   let approvalBackend = 'in_memory';
   let rateLimitBackend = 'in_memory';
   let sessionTraceBackend = 'in_memory';
+  let agentRegistryBackend = 'in_memory';
+  let policyStoreBackend = 'in_memory';
 
   try {
     if (config.databaseUrl) {
@@ -44,10 +52,14 @@ export async function createRuntimeStores(config, overrides = {}) {
       auditStore = new PostgresAuditStore(pgPool);
       approvalInbox = new PostgresApprovalInbox(pgPool, { ttlMs: config.approvalTtlMs });
       sessionRecorder = new PostgresSessionRecorder(pgPool);
+      agentRegistry = new PostgresAgentRegistry(pgPool);
+      policyStore = new PostgresPolicyStore(pgPool);
       await auditStore.ping();
       auditBackend = 'postgres';
       approvalBackend = 'postgres';
       sessionTraceBackend = 'postgres';
+      agentRegistryBackend = 'postgres';
+      policyStoreBackend = 'postgres';
     } else if (config.requirePersistence) {
       throw new Error('DATABASE_URL is required in persistent/production mode');
     } else {
@@ -57,6 +69,8 @@ export async function createRuntimeStores(config, overrides = {}) {
       auditBackend = config.auditFilePath ? 'jsonl' : 'in_memory';
       approvalInbox = new ApprovalInbox({ ttlMs: config.approvalTtlMs });
       sessionRecorder = new SessionRecorder();
+      agentRegistry = new InMemoryAgentRegistry();
+      policyStore = new InMemoryPolicyStore();
     }
 
     if (config.redisUrl) {
@@ -109,11 +123,15 @@ export async function createRuntimeStores(config, overrides = {}) {
     approvalInbox,
     rateLimiter,
     sessionRecorder,
+    agentRegistry,
+    policyStore,
     backends: {
       auditStore: auditBackend,
       approvalInbox: approvalBackend,
       rateLimiter: rateLimitBackend,
       sessionRecorder: sessionTraceBackend,
+      agentRegistry: agentRegistryBackend,
+      policyStore: policyStoreBackend,
     },
     close,
   };

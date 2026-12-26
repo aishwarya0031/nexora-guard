@@ -1,8 +1,8 @@
 import http from 'node:http';
 import { pathToFileURL } from 'node:url';
 import { loadConfig, loadPolicyFromFile, validateConfig } from './config.mjs';
-import { TokenAuthenticator } from './auth.mjs';
-import { PolicyEngine } from './policy.mjs';
+import { TokenAuthenticator, extractBearerToken } from './auth.mjs';
+import { PolicyEngine, sha256Canonical } from './policy.mjs';
 import { InMemoryRateLimiter } from './rate-limiter.mjs';
 import { InMemoryAuditStore, verifyAuditChain } from './audit.mjs';
 import { ApprovalError, ApprovalInbox } from './approvals.mjs';
@@ -10,6 +10,8 @@ import { PostgresSessionRecorder, SessionOwnershipError, SessionRecorder, replay
 import { SecurityGateway } from './gateway.mjs';
 import { createRuntimeStores } from './stores.mjs';
 import { McpUpstreamError, McpUpstreamManager, assertSafeIdentifier, assertSafeServerId } from './mcp-client.mjs';
+import { InMemoryAgentRegistry, RegistryError, assertValidAgentId } from './agents.mjs';
+import { InMemoryPolicyStore } from './policy-store.mjs';
 
 class HttpError extends Error {
   /**
@@ -57,7 +59,7 @@ function setCors(req, res, allowedOrigins) {
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Vary', 'Origin');
   }
-  res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
+  res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PATCH,DELETE,OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization');
 }
 
@@ -116,14 +118,47 @@ function requireAdminAuth(req, res, authenticator, config) {
 }
 
 /**
+ * Authenticates an agent Bearer token against persistent `agentRegistry` first,
+ * falling back to static env-configured credentials only if that agent ID is NOT
+ * managed in the persistent registry (so disabling/rotating/revoking overrides env).
+ */
+async function authenticateAgentPrincipal(req, authenticator, agentRegistry) {
+  const bearer = extractBearerToken(req.headers?.authorization);
+  if (!bearer) return null;
+
+  if (agentRegistry && typeof agentRegistry.authenticateToken === 'function') {
+    const regPrincipal = await agentRegistry.authenticateToken(bearer);
+    if (regPrincipal) return regPrincipal;
+  }
+
+  const staticPrincipal = authenticator.authenticateAgentHeaders(req.headers);
+  if (staticPrincipal) {
+    if (agentRegistry && typeof agentRegistry.has === 'function') {
+      const managedInRegistry = await agentRegistry.has(staticPrincipal.id);
+      if (managedInRegistry) {
+        return null;
+      }
+    }
+    return staticPrincipal;
+  }
+  return null;
+}
+
+/**
  * Verifies agent authentication on POST /mcp/call.
  * Identity is always derived from verified credentials (never untrusted body.agentId).
  */
-function requireAgentAuth(req, res, authenticator, config, body) {
+async function requireAgentAuth(req, res, authenticator, config, body, agentRegistry) {
   const claimedAgentId =
     typeof body.agentId === 'string' && body.agentId.trim() ? body.agentId.trim() : null;
 
-  if (!authenticator.hasAgentCredentials()) {
+  const hasAnyEnvAgent = authenticator.hasAgentCredentials();
+  const hasAnyRegistryAgent =
+    agentRegistry && typeof agentRegistry.list === 'function'
+      ? (await agentRegistry.list()).length > 0
+      : false;
+
+  if (!hasAnyEnvAgent && !hasAnyRegistryAgent) {
     if (!config.isProduction && config.allowInsecureDevAuth) {
       if (!claimedAgentId) {
         sendJson(res, 400, { error: 'Missing required field: agentId (insecure dev mode)' });
@@ -135,9 +170,9 @@ function requireAgentAuth(req, res, authenticator, config, body) {
     return null;
   }
 
-  const principal = authenticator.authenticateAgentHeaders(req.headers);
+  const principal = await authenticateAgentPrincipal(req, authenticator, agentRegistry);
   if (!principal) {
-    sendJson(res, 401, { error: 'Unauthorized: invalid or missing agent Bearer token' });
+    sendJson(res, 401, { error: 'Unauthorized: invalid, revoked, or disabled agent Bearer token' });
     return null;
   }
 
@@ -152,7 +187,94 @@ function requireAgentAuth(req, res, authenticator, config, body) {
 }
 
 /**
+ * Records a sensitive admin action (agent/policy change) in the append-only audit chain.
+ * Never logs plaintext credentials or token hashes.
+ */
+async function auditAdminAction(auditStore, { decision, admin, targetAgentId, resource, summary, riskLevel = 'high', metadata = {} }) {
+  const safeMeta = {
+    actor: admin.id,
+    actorRole: admin.role,
+    authMethod: admin.authMethod,
+    ...metadata,
+  };
+  return auditStore.append({
+    sessionId: `admin:${admin.id}`,
+    agentId: targetAgentId || admin.id,
+    serverId: 'gateway-admin',
+    toolName: resource,
+    argsHash: sha256Canonical({ decision, targetAgentId, resource, summary, metadata: safeMeta }),
+    argsRedacted: safeMeta,
+    decision,
+    riskLevel,
+    reason: summary,
+    latencyMs: 0,
+    approvalId: null,
+    guardrailFlags: [],
+    redactions: { count: 0, categories: {} },
+    resultSummary: decision,
+    metadata: safeMeta,
+  });
+}
+
+/**
+ * Builds combined public agent list (persistent registry + unmanaged static env agents).
+ */
+async function buildAgentView(agent, { policyEngine, upstreamManager, sessionRecorder }) {
+  const discovered = upstreamManager ? upstreamManager.listTools() : [];
+  const allowedTools = discovered
+    .map((t) => ({
+      name: t.name,
+      serverId: t.serverId,
+      toolName: t.toolName,
+      action: policyEngine.evaluate({
+        serverId: t.serverId,
+        toolName: t.toolName,
+        agentId: agent.agentId,
+      }).action,
+    }))
+    .filter((t) => t.action !== 'deny');
+
+  let sessionCount = 0;
+  let lastActivityAt = null;
+  if (sessionRecorder && typeof sessionRecorder.list === 'function') {
+    const recent = await sessionRecorder.list({ agentId: agent.agentId, limit: 10, offset: 0 });
+    sessionCount =
+      typeof sessionRecorder.count === 'function'
+        ? await sessionRecorder.count({ agentId: agent.agentId })
+        : recent.length;
+    for (const s of recent) {
+      const ts = s.lastActivityAt || s.recordedAt;
+      if (ts && (!lastActivityAt || Date.parse(ts) > Date.parse(lastActivityAt))) {
+        lastActivityAt = ts;
+      }
+    }
+  }
+
+  return {
+    ...agent,
+    allowedTools,
+    recentActivity: {
+      sessionCount,
+      lastActivityAt,
+    },
+  };
+}
+
+/**
  * Creates the HTTP server instance without calling listen(), enabling clean integration testing.
+ * @param {object} deps
+ * @param {any} deps.config
+ * @param {import('./types.d.ts').PolicyConfig} deps.policy
+ * @param {PolicyEngine} deps.policyEngine
+ * @param {TokenAuthenticator} deps.authenticator
+ * @param {any} deps.auditStore
+ * @param {any} deps.approvalInbox
+ * @param {any} deps.sessionRecorder
+ * @param {SecurityGateway} deps.gateway
+ * @param {McpUpstreamManager | null} [deps.upstreamManager]
+ * @param {InMemoryAgentRegistry | import('./agents.mjs').PostgresAgentRegistry} [deps.agentRegistry]
+ * @param {InMemoryPolicyStore | import('./policy-store.mjs').PostgresPolicyStore} [deps.policyStore]
+ * @param {Record<string, string>} [deps.backends]
  */
 export function createGatewayServer({
   config,
@@ -164,10 +286,15 @@ export function createGatewayServer({
   sessionRecorder,
   gateway,
   upstreamManager = null,
+  agentRegistry = new InMemoryAgentRegistry(),
+  policyStore = new InMemoryPolicyStore(),
   backends = {
     auditStore: 'in_memory',
     approvalInbox: 'in_memory',
     rateLimiter: 'in_memory',
+    sessionRecorder: 'in_memory',
+    agentRegistry: 'in_memory',
+    policyStore: 'in_memory',
   },
 }) {
   return http.createServer(async (req, res) => {
@@ -182,6 +309,9 @@ export function createGatewayServer({
     const rawPathname = rawReqUrl.split('?')[0];
     if (/%2e%2e|%2f|%5c|%00|\.\./i.test(rawPathname)) {
       return sendJson(res, 400, { error: 'Invalid characters or traversal sequence in request path' });
+    }
+    if (/%00|\0/.test(rawReqUrl)) {
+      return sendJson(res, 400, { error: 'Invalid null byte in request URL' });
     }
     let url;
     try {
@@ -210,7 +340,7 @@ export function createGatewayServer({
       if (req.method === 'GET' && url.pathname === '/api/tools') {
         const principal =
           authenticator.authenticateAdminHeaders(req.headers) ||
-          authenticator.authenticateAgentHeaders(req.headers);
+          (await authenticateAgentPrincipal(req, authenticator, agentRegistry));
         if (!principal) {
           return sendJson(res, 401, {
             error: 'Unauthorized: invalid or missing Bearer token',
@@ -264,7 +394,7 @@ export function createGatewayServer({
       // Main gateway interception endpoint for authenticated agent tool calls
       if (req.method === 'POST' && url.pathname === '/mcp/call') {
         const body = await readJsonBody(req);
-        const agentPrincipal = requireAgentAuth(req, res, authenticator, config, body);
+        const agentPrincipal = await requireAgentAuth(req, res, authenticator, config, body, agentRegistry);
         if (!agentPrincipal) return;
 
         if (
@@ -340,6 +470,322 @@ export function createGatewayServer({
         return sendJson(res, status, result);
       }
 
+      // ------------------------------------------------------------------
+      // Multi-Agent Registry endpoints (strictly admin-authenticated)
+      // ------------------------------------------------------------------
+      const syncDynamicPolicies = async () => {
+        if (policyStore && typeof policyStore.listEnabledEngineRules === 'function') {
+          const rules = await policyStore.listEnabledEngineRules();
+          policyEngine.setDynamicRules(rules);
+        }
+      };
+
+      if (req.method === 'GET' && url.pathname === '/api/agents') {
+        const admin = requireAdminAuth(req, res, authenticator, config);
+        if (!admin) return;
+        const regAgents = await agentRegistry.list();
+        const regIds = new Set(regAgents.map((a) => a.agentId));
+        const envAgents = (authenticator.agentCredentials || [])
+          .filter((c) => !regIds.has(c.id))
+          .map((c) => ({
+            agentId: c.id,
+            displayName: c.id,
+            description: 'Configured via environment credentials (read-only until registered in DB)',
+            status: /** @type {'active'} */ ('active'),
+            hasToken: true,
+            tokenVersion: 1,
+            tokenRotatedAt: null,
+            createdAt: '',
+            updatedAt: '',
+            source: /** @type {'env'} */ ('env'),
+          }));
+        const all = [...regAgents, ...envAgents];
+        const views = await Promise.all(
+          all.map((a) => buildAgentView(a, { policyEngine, upstreamManager, sessionRecorder }))
+        );
+        return sendJson(res, 200, { agents: views });
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/agents') {
+        const admin = requireAdminAuth(req, res, authenticator, config);
+        if (!admin) return;
+        const body = await readJsonBody(req);
+        const { agent, token } = await agentRegistry.create({
+          agentId: body.agentId,
+          displayName: body.displayName,
+          description: body.description,
+        });
+        await auditAdminAction(auditStore, {
+          decision: 'agent_registered',
+          admin,
+          targetAgentId: agent.agentId,
+          resource: 'agents.create',
+          summary: `Agent '${agent.agentId}' registered by admin '${admin.id}'`,
+          riskLevel: 'high',
+          metadata: { agentId: agent.agentId, displayName: agent.displayName, tokenVersion: agent.tokenVersion },
+        });
+        return sendJson(res, 201, {
+          agent: await buildAgentView(agent, { policyEngine, upstreamManager, sessionRecorder }),
+          token,
+          warning: 'Copy this credential now. Only a SHA-256 hash is stored and it cannot be retrieved again.',
+        });
+      }
+
+      const agentGetMatch = url.pathname.match(/^\/api\/agents\/([^/]+)$/);
+      if (req.method === 'GET' && agentGetMatch) {
+        const admin = requireAdminAuth(req, res, authenticator, config);
+        if (!admin) return;
+        const agentId = decodeRouteParam(agentGetMatch[1], 'agentId');
+        let agent = await agentRegistry.get(agentId);
+        if (!agent) {
+          const envMatch = (authenticator.agentCredentials || []).find((c) => c.id === agentId);
+          if (!envMatch) return sendJson(res, 404, { error: 'Agent not found' });
+          agent = {
+            agentId: envMatch.id,
+            displayName: envMatch.id,
+            description: 'Configured via environment credentials (read-only until registered in DB)',
+            status: 'active',
+            hasToken: true,
+            tokenVersion: 1,
+            tokenRotatedAt: null,
+            createdAt: '',
+            updatedAt: '',
+            source: 'env',
+          };
+        }
+        const rules = await policyStore.list({ agentId, includeDisabled: true });
+        return sendJson(res, 200, {
+          agent: await buildAgentView(agent, { policyEngine, upstreamManager, sessionRecorder }),
+          rules,
+        });
+      }
+
+      const agentUpdateMatch = url.pathname.match(/^\/api\/agents\/([^/]+)(?:\/update)?$/);
+      if ((req.method === 'PATCH' || (req.method === 'POST' && url.pathname.endsWith('/update'))) && agentUpdateMatch) {
+        const admin = requireAdminAuth(req, res, authenticator, config);
+        if (!admin) return;
+        const agentId = decodeRouteParam(agentUpdateMatch[1], 'agentId');
+        const body = await readJsonBody(req);
+        const updated = await agentRegistry.update(agentId, {
+          displayName: body.displayName,
+          description: body.description,
+        });
+        await auditAdminAction(auditStore, {
+          decision: 'agent_updated',
+          admin,
+          targetAgentId: updated.agentId,
+          resource: 'agents.update',
+          summary: `Agent '${updated.agentId}' metadata updated by admin '${admin.id}'`,
+          riskLevel: 'medium',
+          metadata: { agentId: updated.agentId, displayName: updated.displayName },
+        });
+        return sendJson(res, 200, {
+          agent: await buildAgentView(updated, { policyEngine, upstreamManager, sessionRecorder }),
+        });
+      }
+
+      const agentStatusMatch = url.pathname.match(/^\/api\/agents\/([^/]+)\/status$/);
+      if (req.method === 'POST' && agentStatusMatch) {
+        const admin = requireAdminAuth(req, res, authenticator, config);
+        if (!admin) return;
+        const agentId = decodeRouteParam(agentStatusMatch[1], 'agentId');
+        const body = await readJsonBody(req);
+        const nextStatus = body.status;
+        if (nextStatus !== 'active' && nextStatus !== 'disabled') {
+          return sendJson(res, 400, { error: "status must be 'active' or 'disabled'" });
+        }
+        const updated = await agentRegistry.setStatus(agentId, nextStatus);
+        await auditAdminAction(auditStore, {
+          decision: nextStatus === 'active' ? 'agent_enabled' : 'agent_disabled',
+          admin,
+          targetAgentId: updated.agentId,
+          resource: 'agents.status',
+          summary: `Agent '${updated.agentId}' set to '${nextStatus}' by admin '${admin.id}'`,
+          riskLevel: nextStatus === 'disabled' ? 'high' : 'medium',
+          metadata: { agentId: updated.agentId, status: nextStatus },
+        });
+        return sendJson(res, 200, {
+          agent: await buildAgentView(updated, { policyEngine, upstreamManager, sessionRecorder }),
+        });
+      }
+
+      const agentRotateMatch = url.pathname.match(/^\/api\/agents\/([^/]+)\/rotate-token$/);
+      if (req.method === 'POST' && agentRotateMatch) {
+        const admin = requireAdminAuth(req, res, authenticator, config);
+        if (!admin) return;
+        const agentId = decodeRouteParam(agentRotateMatch[1], 'agentId');
+        const { agent, token } = await agentRegistry.rotateToken(agentId);
+        await auditAdminAction(auditStore, {
+          decision: 'agent_token_rotated',
+          admin,
+          targetAgentId: agent.agentId,
+          resource: 'agents.rotate_token',
+          summary: `Credential rotated for agent '${agent.agentId}' (v${agent.tokenVersion}) by admin '${admin.id}'`,
+          riskLevel: 'high',
+          metadata: { agentId: agent.agentId, tokenVersion: agent.tokenVersion },
+        });
+        return sendJson(res, 200, {
+          agent: await buildAgentView(agent, { policyEngine, upstreamManager, sessionRecorder }),
+          token,
+          warning: 'Copy this rotated credential now. The previous token is revoked and this value cannot be retrieved again.',
+        });
+      }
+
+      const agentRevokeMatch = url.pathname.match(/^\/api\/agents\/([^/]+)\/revoke-token$/);
+      if (req.method === 'POST' && agentRevokeMatch) {
+        const admin = requireAdminAuth(req, res, authenticator, config);
+        if (!admin) return;
+        const agentId = decodeRouteParam(agentRevokeMatch[1], 'agentId');
+        const agent = await agentRegistry.revokeToken(agentId);
+        await auditAdminAction(auditStore, {
+          decision: 'agent_token_revoked',
+          admin,
+          targetAgentId: agent.agentId,
+          resource: 'agents.revoke_token',
+          summary: `Credential revoked for agent '${agent.agentId}' (v${agent.tokenVersion}) by admin '${admin.id}'`,
+          riskLevel: 'critical',
+          metadata: { agentId: agent.agentId, tokenVersion: agent.tokenVersion },
+        });
+        return sendJson(res, 200, {
+          agent: await buildAgentView(agent, { policyEngine, upstreamManager, sessionRecorder }),
+        });
+      }
+
+      // ------------------------------------------------------------------
+      // Policy Administration endpoints (strictly admin-authenticated)
+      // ------------------------------------------------------------------
+      if (req.method === 'GET' && url.pathname === '/api/policies') {
+        const admin = requireAdminAuth(req, res, authenticator, config);
+        if (!admin) return;
+        const filterAgentId = url.searchParams.get('agentId') || undefined;
+        const includeDisabled = url.searchParams.get('includeDisabled') === 'true';
+        const rules = await policyStore.list({ agentId: filterAgentId, includeDisabled });
+        return sendJson(res, 200, {
+          version: policy.version,
+          defaultAction: policy.defaultAction || 'deny',
+          defaultRiskLevel: policy.defaultRiskLevel || 'high',
+          defaultRateLimit: policy.defaultRateLimit,
+          staticRules: policy.rules,
+          rules,
+        });
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/policies/rules') {
+        const admin = requireAdminAuth(req, res, authenticator, config);
+        if (!admin) return;
+        const body = await readJsonBody(req);
+
+        // If scoped to an agentId, validate identifier format.
+        if (body.agentId !== undefined && body.agentId !== null && body.agentId !== '') {
+          assertValidAgentId(body.agentId);
+        }
+
+        // Prevent creating a rule that attempts to weaken a stricter global security floor.
+        if (body.agentId && body.action && ['allow', 'require_approval'].includes(String(body.action))) {
+          const stricter = policyEngine.findStricterGlobalRule({
+            server: String(body.server || ''),
+            tool: String(body.tool || ''),
+            action: /** @type {'allow' | 'require_approval' | 'deny'} */ (String(body.action)),
+          });
+          if (stricter) {
+            return sendJson(res, 409, {
+              error: `Cannot weaken global ${stricter.action} restriction (${stricter.server}:${stricter.tool}) with agent-specific '${body.action}' rule`,
+            });
+          }
+        }
+
+        const rule = await policyStore.create(body, admin.id);
+        await syncDynamicPolicies();
+        await auditAdminAction(auditStore, {
+          decision: 'policy_rule_created',
+          admin,
+          targetAgentId: rule.agentId || admin.id,
+          resource: 'policies.create',
+          summary: `Policy rule ${rule.id} created (${rule.agentId || 'global'}: ${rule.server}:${rule.tool} -> ${rule.action}) by admin '${admin.id}'`,
+          riskLevel: rule.action === 'allow' ? 'high' : 'medium',
+          metadata: {
+            ruleId: rule.id,
+            agentId: rule.agentId,
+            server: rule.server,
+            tool: rule.tool,
+            action: rule.action,
+            riskLevel: rule.riskLevel,
+          },
+        });
+        return sendJson(res, 201, { rule });
+      }
+
+      const ruleUpdateMatch = url.pathname.match(/^\/api\/policies\/rules\/([^/]+)(?:\/update)?$/);
+      if (
+        (req.method === 'PATCH' || (req.method === 'POST' && url.pathname.endsWith('/update'))) &&
+        ruleUpdateMatch
+      ) {
+        const admin = requireAdminAuth(req, res, authenticator, config);
+        if (!admin) return;
+        const ruleId = decodeRouteParam(ruleUpdateMatch[1], 'ruleId');
+        const body = await readJsonBody(req);
+        const existing = await policyStore.get(ruleId);
+        if (!existing) return sendJson(res, 404, { error: `Policy rule '${ruleId}' not found` });
+
+        if (
+          existing.agentId &&
+          body.action &&
+          ['allow', 'require_approval'].includes(String(body.action))
+        ) {
+          const stricter = policyEngine.findStricterGlobalRule({
+            server: existing.server,
+            tool: existing.tool,
+            action: /** @type {'allow' | 'require_approval' | 'deny'} */ (String(body.action)),
+          });
+          if (stricter) {
+            return sendJson(res, 409, {
+              error: `Cannot weaken global ${stricter.action} restriction (${stricter.server}:${stricter.tool}) with agent-specific '${body.action}' rule`,
+            });
+          }
+        }
+
+        const updated = await policyStore.update(ruleId, body, admin.id);
+        await syncDynamicPolicies();
+        await auditAdminAction(auditStore, {
+          decision: 'policy_rule_updated',
+          admin,
+          targetAgentId: updated.agentId || admin.id,
+          resource: 'policies.update',
+          summary: `Policy rule ${updated.id} updated (${updated.server}:${updated.tool} -> ${updated.action}, enabled=${updated.enabled}) by admin '${admin.id}'`,
+          riskLevel: updated.action === 'allow' ? 'high' : 'medium',
+          metadata: {
+            ruleId: updated.id,
+            agentId: updated.agentId,
+            action: updated.action,
+            enabled: updated.enabled,
+            riskLevel: updated.riskLevel,
+          },
+        });
+        return sendJson(res, 200, { rule: updated });
+      }
+
+      const ruleRevokeMatch = url.pathname.match(/^\/api\/policies\/rules\/([^/]+)(?:\/revoke)?$/);
+      if (
+        (req.method === 'DELETE' || (req.method === 'POST' && url.pathname.endsWith('/revoke'))) &&
+        ruleRevokeMatch
+      ) {
+        const admin = requireAdminAuth(req, res, authenticator, config);
+        if (!admin) return;
+        const ruleId = decodeRouteParam(ruleRevokeMatch[1], 'ruleId');
+        const revoked = await policyStore.revoke(ruleId, admin.id);
+        await syncDynamicPolicies();
+        await auditAdminAction(auditStore, {
+          decision: 'policy_rule_revoked',
+          admin,
+          targetAgentId: revoked.agentId || admin.id,
+          resource: 'policies.revoke',
+          summary: `Policy rule ${revoked.id} revoked (${revoked.agentId || 'global'}: ${revoked.server}:${revoked.tool}) by admin '${admin.id}'`,
+          riskLevel: 'high',
+          metadata: { ruleId: revoked.id, agentId: revoked.agentId, server: revoked.server, tool: revoked.tool },
+        });
+        return sendJson(res, 200, { rule: revoked });
+      }
+
       // Human Approval Inbox endpoints
       if (req.method === 'GET' && url.pathname === '/api/approvals') {
         const admin = requireAdminAuth(req, res, authenticator, config);
@@ -402,18 +848,34 @@ export function createGatewayServer({
       if (req.method === 'GET' && url.pathname === '/api/sessions') {
         const admin = requireAdminAuth(req, res, authenticator, config);
         if (!admin) return;
-        const rawLimit = Number(url.searchParams.get('limit') || 50);
+        const rawLimit = Number(url.searchParams.get('limit') || 25);
         const rawOffset = Number(url.searchParams.get('offset') || 0);
-        const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(Math.trunc(rawLimit), 1), 200) : 50;
-        const offset = Number.isFinite(rawOffset) ? Math.max(Math.trunc(rawOffset), 0) : 0;
-        const sessions = await sessionRecorder.list({
+        const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(Math.trunc(rawLimit), 1), 200) : 25;
+        const offset = Number.isFinite(rawOffset)
+          ? Math.min(Math.max(Math.trunc(rawOffset), 0), 1_000_000)
+          : 0;
+        const filters = {
           limit,
           offset,
           agentId: url.searchParams.get('agentId') || undefined,
           sessionId: url.searchParams.get('sessionId') || undefined,
+          q: url.searchParams.get('q') || undefined,
+          agentQuery: url.searchParams.get('agentQuery') || undefined,
+          sessionQuery: url.searchParams.get('sessionQuery') || undefined,
           since: url.searchParams.get('since') || undefined,
+        };
+        const sessions = await sessionRecorder.list(filters);
+        const total =
+          typeof sessionRecorder.count === 'function'
+            ? await sessionRecorder.count(filters)
+            : offset + sessions.length;
+        return sendJson(res, 200, {
+          sessions,
+          limit,
+          offset,
+          total,
+          hasMore: offset + sessions.length < total,
         });
-        return sendJson(res, 200, { sessions, limit, offset });
       }
 
       const sessionGetMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)$/);
@@ -430,7 +892,7 @@ export function createGatewayServer({
           ? Math.min(Math.max(Math.trunc(rawEventsLimit), 1), 500)
           : 100;
         const eventsOffset = Number.isFinite(rawEventsOffset)
-          ? Math.max(Math.trunc(rawEventsOffset), 0)
+          ? Math.min(Math.max(Math.trunc(rawEventsOffset), 0), 1_000_000)
           : 0;
         const pagedEvents = trace.events.slice(eventsOffset, eventsOffset + eventsLimit);
 
@@ -469,7 +931,8 @@ export function createGatewayServer({
         err instanceof HttpError ||
         err instanceof ApprovalError ||
         err instanceof McpUpstreamError ||
-        err instanceof SessionOwnershipError
+        err instanceof SessionOwnershipError ||
+        err instanceof RegistryError
       ) {
         return sendJson(res, err.statusCode, { error: err.message });
       }
@@ -511,6 +974,12 @@ async function startServer() {
   }
 
   const sessionRecorder = stores.sessionRecorder;
+  const agentRegistry = stores.agentRegistry;
+  const policyStore = stores.policyStore;
+  const initialDynamicRules = await policyStore.listEnabledEngineRules();
+  if (initialDynamicRules.length > 0) {
+    policyEngine.setDynamicRules(initialDynamicRules);
+  }
   const gateway = new SecurityGateway({
     policyEngine,
     rateLimiter: stores.rateLimiter,
@@ -532,6 +1001,8 @@ async function startServer() {
     sessionRecorder,
     gateway,
     upstreamManager,
+    agentRegistry,
+    policyStore,
     backends: stores.backends,
   });
 

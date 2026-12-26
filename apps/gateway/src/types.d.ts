@@ -12,12 +12,21 @@ export type Decision =
   | 'rejected'
   | 'rate_limited'
   | 'blocked_guardrail'
-  | 'upstream_error';
+  | 'upstream_error'
+  | 'agent_registered'
+  | 'agent_updated'
+  | 'agent_enabled'
+  | 'agent_disabled'
+  | 'agent_token_rotated'
+  | 'agent_token_revoked'
+  | 'policy_rule_created'
+  | 'policy_rule_updated'
+  | 'policy_rule_revoked';
 
 export interface AuthenticatedPrincipal {
   id: string;
   role: 'agent' | 'admin';
-  authMethod: 'bearer_token' | 'bearer_hash' | 'bound_stdio';
+  authMethod: 'bearer_token' | 'bearer_hash' | 'bound_stdio' | 'registry_token';
 }
 
 export interface McpUpstreamServerConfig {
@@ -144,6 +153,9 @@ export interface GatewayResponse {
 
 export interface TraceEvent {
   index: number;
+  timestamp?: string;
+  latencyMs?: number;
+  riskLevel?: RiskLevel;
   serverId: string;
   toolName: string;
   args: Record<string, unknown>;

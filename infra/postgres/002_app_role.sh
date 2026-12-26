@@ -95,6 +95,26 @@ GRANT UPDATE (status, resolved_at, resolved_by, resolution_note) ON TABLE approv
 -- session_traces: claim ownership + append events only (immutable owner/metadata columns).
 GRANT SELECT, INSERT ON TABLE session_traces TO "${APP_USER}";
 GRANT UPDATE (events) ON TABLE session_traces TO "${APP_USER}";
+
+-- agents & policy_rules (if migration 003 has already run):
+DO \$\$
+BEGIN
+  IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'agents') THEN
+    REVOKE ALL ON TABLE agents FROM PUBLIC;
+    REVOKE ALL ON TABLE agents FROM "${APP_USER}";
+    GRANT SELECT, INSERT ON TABLE agents TO "${APP_USER}";
+    GRANT UPDATE (display_name, description, status, token_hash, token_version, token_rotated_at, updated_at)
+      ON TABLE agents TO "${APP_USER}";
+  END IF;
+  IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'policy_rules') THEN
+    REVOKE ALL ON TABLE policy_rules FROM PUBLIC;
+    REVOKE ALL ON TABLE policy_rules FROM "${APP_USER}";
+    GRANT SELECT, INSERT ON TABLE policy_rules TO "${APP_USER}";
+    GRANT UPDATE (action, risk_level, reason, rate_limit_max, rate_limit_window_seconds, enabled, priority, updated_by, updated_at)
+      ON TABLE policy_rules TO "${APP_USER}";
+  END IF;
+END
+\$\$;
 SQL
 
 unset APP_PASSWORD ESCAPED_PW

@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
+import SessionTracesTab, { DecisionBadge } from './SessionTracesTab';
+import AgentsTab from './AgentsTab';
 
 const GATEWAY_URL = import.meta.env.VITE_GATEWAY_URL || 'http://localhost:8080';
 
@@ -70,8 +72,9 @@ interface Metrics {
 }
 
 export default function App() {
-  const [tab, setTab] = useState<'approvals' | 'audit' | 'tools'>('approvals');
-  const [token, setToken] = useState('');
+  const [tab, setTab] = useState<'approvals' | 'audit' | 'sessions' | 'agents' | 'tools'>('approvals');
+  const [tokenInput, setTokenInput] = useState('');
+  const [activeToken, setActiveToken] = useState('');
   const [approvals, setApprovals] = useState<Approval[]>([]);
   const [audit, setAudit] = useState<AuditEntry[]>([]);
   const [tools, setTools] = useState<DiscoveredTool[]>([]);
@@ -79,8 +82,11 @@ export default function App() {
   const [refreshReport, setRefreshReport] = useState<{ diffs: RefreshDiff[]; errors: RefreshError[] } | null>(null);
   const [metrics, setMetrics] = useState<Metrics | null>(null);
   const [error, setError] = useState('');
+  const [refreshNonce, setRefreshNonce] = useState(0);
+  const [unauthorizedNonce, setUnauthorizedNonce] = useState(0);
+  const [authRejected, setAuthRejected] = useState(false);
 
-  const headers = token ? { Authorization: `Bearer ${token}` } : undefined;
+  const headers = activeToken ? { Authorization: `Bearer ${activeToken}` } : undefined;
 
   const clearProtectedState = useCallback(() => {
     setMetrics(null);
@@ -91,9 +97,20 @@ export default function App() {
     setRefreshReport(null);
   }, []);
 
-  const refresh = useCallback(async () => {
-    if (!token) {
+  const handleUnauthorized = useCallback(
+    (message: string) => {
       clearProtectedState();
+      setAuthRejected(true);
+      setUnauthorizedNonce((n) => n + 1);
+      setError(message);
+    },
+    [clearProtectedState]
+  );
+
+  const refresh = useCallback(async () => {
+    if (!activeToken) {
+      clearProtectedState();
+      setAuthRejected(false);
       setError('Enter an admin Bearer token to load metrics, approvals, audit logs, and MCP tools.');
       return;
     }
@@ -106,10 +123,12 @@ export default function App() {
         fetch(`${GATEWAY_URL}/api/tools`, { headers }),
       ]);
       if (mRes.status === 401 || aRes.status === 401 || lRes.status === 401 || tRes.status === 401) {
-        clearProtectedState();
-        setError('Unauthorized: provide a valid admin Bearer token (GATEWAY_ADMIN_TOKENS / GATEWAY_ADMIN_TOKEN).');
+        handleUnauthorized(
+          'Unauthorized: provide a valid admin Bearer token (GATEWAY_ADMIN_TOKENS / GATEWAY_ADMIN_TOKEN).'
+        );
         return;
       }
+      setAuthRejected(false);
       if (mRes.ok) setMetrics(await mRes.json());
       if (aRes.ok) setApprovals((await aRes.json()).approvals || []);
       if (lRes.ok) setAudit((await lRes.json()).entries || []);
@@ -124,16 +143,21 @@ export default function App() {
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to reach gateway');
     }
-  }, [token, clearProtectedState]);
+  }, [activeToken, clearProtectedState, handleUnauthorized]);
+
+  useEffect(() => {
+    setAuthRejected(false);
+  }, [activeToken]);
 
   useEffect(() => {
     refresh();
+    if (!activeToken || authRejected) return;
     const id = window.setInterval(refresh, 4000);
     return () => window.clearInterval(id);
-  }, [refresh]);
+  }, [refresh, activeToken, authRejected]);
 
   async function resolveApproval(id: string, decision: 'approve' | 'reject') {
-    if (!token) {
+    if (!activeToken) {
       setError('Admin Bearer token is required to resolve approvals.');
       return;
     }
@@ -145,6 +169,10 @@ export default function App() {
       },
       body: JSON.stringify({ decision }),
     });
+    if (res.status === 401) {
+      handleUnauthorized('Unauthorized: valid admin Bearer token required to resolve approvals.');
+      return;
+    }
     if (!res.ok) {
       setError(`Failed to ${decision} ${id} (HTTP ${res.status})`);
       return;
@@ -153,7 +181,7 @@ export default function App() {
   }
 
   async function refreshToolCatalog() {
-    if (!token) {
+    if (!activeToken) {
       setError('Admin Bearer token is required to refresh the MCP tool catalog.');
       return;
     }
@@ -164,8 +192,7 @@ export default function App() {
         headers,
       });
       if (res.status === 401) {
-        clearProtectedState();
-        setError('Unauthorized: valid admin Bearer token required to refresh MCP tools.');
+        handleUnauthorized('Unauthorized: valid admin Bearer token required to refresh MCP tools.');
         return;
       }
       if (!res.ok) {
@@ -185,28 +212,72 @@ export default function App() {
     <div className="layout">
       <header className="header">
         <div>
-          <h1 style={{ margin: 0 }}>NEXORA GUARD</h1>
-          <div style={{ color: '#94a3b8', fontSize: '0.9rem' }}>
-            Tool permissions, human approval inbox, guardrails, and tamper-evident audit log
+          <div className="brand-row">
+            <span className="brand-mark" aria-hidden="true" />
+            <h1 className="brand-title">NEXORA GUARD</h1>
+          </div>
+          <div className="brand-subtitle">
+            Tool permissions, human approval inbox, guardrails, session replay, and tamper-evident audit log
           </div>
         </div>
-        <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+        <form
+          className="header-controls"
+          onSubmit={(e) => {
+            e.preventDefault();
+            const nextToken = tokenInput.trim();
+            setAuthRejected(false);
+            if (!nextToken) {
+              setActiveToken('');
+              clearProtectedState();
+              setError('Enter an admin Bearer token to load metrics, approvals, audit logs, and MCP tools.');
+              return;
+            }
+            setActiveToken(nextToken);
+            setRefreshNonce((n) => n + 1);
+            if (nextToken === activeToken) {
+              refresh();
+            }
+          }}
+        >
           <input
+            className="input"
             type="password"
+            autoComplete="off"
+            spellCheck={false}
             placeholder="Admin Bearer token (required)"
-            value={token}
-            onChange={(e) => setToken(e.target.value)}
-            style={{ padding: '6px 10px', borderRadius: 6, border: '1px solid #475569', background: '#1e293b', color: '#e2e8f0' }}
+            value={tokenInput}
+            onChange={(e) => {
+              const val = e.target.value;
+              setTokenInput(val);
+              if (!val.trim() && activeToken) {
+                setActiveToken('');
+                setAuthRejected(false);
+                clearProtectedState();
+              }
+            }}
+            style={{ minWidth: 240 }}
           />
-          <button className="btn btn-secondary" onClick={refresh}>Refresh</button>
-        </div>
+          <button type="submit" className="btn btn-secondary">
+            {activeToken ? 'Refresh' : 'Connect'}
+          </button>
+          {(activeToken || tokenInput) && (
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => {
+                setTokenInput('');
+                setActiveToken('');
+                setAuthRejected(false);
+                clearProtectedState();
+              }}
+            >
+              Clear
+            </button>
+          )}
+        </form>
       </header>
 
-      {error && (
-        <div className="card" style={{ borderColor: '#b91c1c', color: '#fecaca' }}>
-          {error}
-        </div>
-      )}
+      {error && <div className="card card-error">{error}</div>}
 
       {metrics && (
         <section className="metrics-grid">
@@ -239,19 +310,31 @@ export default function App() {
 
       <div className="tabs">
         <button
-          className={`btn ${tab === 'approvals' ? 'btn-approve' : 'btn-secondary'}`}
+          className={`btn ${tab === 'approvals' ? 'btn-tab-active' : 'btn-secondary'}`}
           onClick={() => setTab('approvals')}
         >
           Approval Inbox ({approvals.filter((a) => a.status === 'pending').length} pending)
         </button>
         <button
-          className={`btn ${tab === 'audit' ? 'btn-approve' : 'btn-secondary'}`}
+          className={`btn ${tab === 'audit' ? 'btn-tab-active' : 'btn-secondary'}`}
           onClick={() => setTab('audit')}
         >
           Audit Log ({audit.length})
         </button>
         <button
-          className={`btn ${tab === 'tools' ? 'btn-approve' : 'btn-secondary'}`}
+          className={`btn ${tab === 'sessions' ? 'btn-tab-active' : 'btn-secondary'}`}
+          onClick={() => setTab('sessions')}
+        >
+          Session Traces
+        </button>
+        <button
+          className={`btn ${tab === 'agents' ? 'btn-tab-active' : 'btn-secondary'}`}
+          onClick={() => setTab('agents')}
+        >
+          Agents
+        </button>
+        <button
+          className={`btn ${tab === 'tools' ? 'btn-tab-active' : 'btn-secondary'}`}
           onClick={() => setTab('tools')}
         >
           MCP Tools ({tools.length})
@@ -315,17 +398,7 @@ export default function App() {
                   <td>{entry.agentId}</td>
                   <td>{entry.serverId}:{entry.toolName}</td>
                   <td>
-                    {entry.decision === 'blocked_guardrail' ? (
-                      <span className="badge badge-critical">Guardrail Blocked</span>
-                    ) : entry.decision === 'denied' ? (
-                      <span className="badge badge-high">Policy Denied</span>
-                    ) : entry.decision === 'pending_approval' ? (
-                      <span className="badge badge-medium">Pending Approval</span>
-                    ) : entry.decision === 'allowed' || entry.decision === 'approved_and_executed' ? (
-                      <span className="badge badge-low">{entry.decision}</span>
-                    ) : (
-                      entry.decision
-                    )}
+                    <DecisionBadge decision={entry.decision} />
                   </td>
                   <td>
                     {entry.guardrailFlags.length > 0
@@ -340,6 +413,24 @@ export default function App() {
             </tbody>
           </table>
         </section>
+      ) : tab === 'sessions' ? (
+        <SessionTracesTab
+          gatewayUrl={GATEWAY_URL}
+          token={activeToken}
+          refreshNonce={refreshNonce}
+          unauthorizedNonce={unauthorizedNonce}
+          authRejected={authRejected}
+          onUnauthorized={handleUnauthorized}
+        />
+      ) : tab === 'agents' ? (
+        <AgentsTab
+          gatewayUrl={GATEWAY_URL}
+          token={activeToken}
+          refreshNonce={refreshNonce}
+          unauthorizedNonce={unauthorizedNonce}
+          authRejected={authRejected}
+          onUnauthorized={handleUnauthorized}
+        />
       ) : (
         <section>
           <div className="card" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>

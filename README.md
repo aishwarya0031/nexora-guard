@@ -4,7 +4,7 @@ An AI agent security and reliability gateway built around the Model Context Prot
 
 See [ARCHITECTURE.md](./ARCHITECTURE.md) for system diagrams and Phase 1 security design decisions.
 
-> **Readiness disclaimer:** Gateway unit, security, live-stdio MCP, live `streamable_http` MCP, external `startMcpStdioProxy()`, strict quarantine, agent-specific RBAC, atomic session ownership claiming, and mocked-driver Postgres/Redis contract tests (`55/55`) pass locally. Gateway typecheck (`0` diagnostics), dashboard production build (`0` errors), demo, attack eval (`30/30`, `0/15` false positives), and replay check (`3/3`) all pass. Live Docker Compose verification has been executed against PostgreSQL 16 (running the gateway as the restricted `nexora_app` role with append-only triggers for `audit_logs` and `session_traces` and `20/20` prohibited SQL operations blocked), Redis 7 rate limiting, and stdio MCP (`notes`). Remaining gaps before production deployment include multi-agent live Docker credential testing, OIDC/SSO, and remote production TLS/network hardening.
+> **Readiness disclaimer:** Gateway unit, security, live-stdio MCP, live `streamable_http` MCP, external `startMcpStdioProxy()`, strict quarantine, agent-specific RBAC, atomic session ownership claiming, persistent multi-agent management, policy administration with global hard-deny floors, and mocked-driver Postgres/Redis contract tests (`59/59`) pass locally. Gateway typecheck (`0` diagnostics), dashboard production build (`0` errors), demo, attack eval (`30/30`, `0/15` false positives), and replay check (`3/3`) all pass. Live Docker Compose verification covers PostgreSQL 16 (running as restricted role `nexora_app` with append-only triggers on `audit_logs` and `session_traces`, least-privilege column grants on `agents` and `policy_rules`), Redis 7 rate limiting, and stdio MCP (`notes`). Remaining gaps before production deployment include OIDC/SSO for human admins and remote production TLS/network hardening.
 
 ## Current Architecture
 
@@ -20,6 +20,7 @@ Every tool call (HTTP `POST /mcp/call` or MCP proxy `tools/call`) flows through 
 8. **Outbound Guardrails, Limits & Quarantine (`mcp-client.mjs`, `guardrails.mjs`, `gateway.mjs`)** — Bounded response byte limits (`MCP_MAX_RESPONSE_BYTES`), nesting depth (`32`), tool-count caps (`MCP_MAX_TOOLS_PER_SERVER`), per-call timeouts, redacted upstream error messages, injection scanning/quarantine, PII/secret redaction, and redacted `guardrailFlags[].excerpt`.
 9. **Tamper-Evident Audit Log (`audit.mjs`, `infra/postgres/001_init.sql`)** — SHA-256 `prevHash -> entryHash` chain (in-memory, JSONL, or PostgreSQL with advisory lock and `BEFORE UPDATE OR DELETE` append-only triggers).
 10. **Persistent PostgreSQL Session Tracing, Atomic Ownership Claim & Canary Replay (`replay.mjs`, `stores.mjs`, `infra/postgres/001_init.sql`, `infra/postgres/002_app_role.sh`)** — When `DATABASE_URL` is configured, `PostgresSessionRecorder` persists sanitized traces to `session_traces` with transactional `FOR UPDATE` row locking and append-only JSONB event arrays. On every non-replay tool call, `gateway.mjs` calls `claimSessionOwner(sessionId, agentId)` **before** rate limiting, policy evaluation, upstream execution, or auditing. In PostgreSQL, `claimSessionOwner()` executes `INSERT ... ON CONFLICT (session_id) DO NOTHING` followed by a fresh Read Committed `SELECT agent_id` inside one transaction—so competing agents racing for the same brand-new `sessionId` block on the primary-key conflict and fail deterministically with `SessionOwnershipError` (`SESSION_OWNERSHIP_CONFLICT`, HTTP `403`) without writing any losing audit or trace record (error messages omit `ownerAgentId`). PostgreSQL triggers (`trg_session_traces_no_delete`, `trg_session_traces_append_only`) reject `DELETE`, metadata mutation (`session_id`, `agent_id`, `recorded_at`, `label`), truncation, replacement, and historical event modification while allowing legitimate appends. `infra/postgres/002_app_role.sh` provisions the least-privilege `nexora_app` runtime role (`CONNECT`, `USAGE`, `SELECT/INSERT` on `audit_logs`, and column-scoped `UPDATE` on `approvals` and `session_traces`, withholding `DELETE`, `TRUNCATE`, `CREATE`, and DDL); schema migrations remain isolated to the privileged `aegis` owner role. Defensively strips credential keys and redacts `args`, `recordedOutput`, and `metadata` (plus `hash_only` mode). `GET /api/sessions` and `GET /api/sessions/:id` expose admin-authenticated paginated inspection. `replaySession()` verifies redaction coverage with synthetic category canaries.
+11. **Multi-Agent Registry & Policy Administration (`agents.mjs`, `policy-store.mjs`, `policy.mjs`, `infra/postgres/003_agents_and_policies.sql`)** — Admins can register independent agents with CSPRNG credentials (`nxg_` + 256-bit base64url), storing **SHA-256 hashes only** (`token_hash` unique index, `NULL` on revocation; plaintext returned once on creation/rotation). Disabling, rotating, or revoking takes effect immediately and overrides static env credentials for the same `agentId`. Dynamic policy rules live in `policy_rules` (soft-revoked via `enabled = FALSE`; no SQL `DELETE` privilege granted to `nexora_app`). `PolicyEngine` enforces strict floor precedence (`deny` > `require_approval` > `allow`), OR-combined guardrails, and stricter rate limits so agent-specific rules can never weaken global restrictions or disable output redaction/injection scanning/quarantine. Every admin action is appended to the tamper-evident audit chain without credentials or hashes.
 
 ## Folder Structure
 
@@ -48,7 +49,9 @@ agent-gateway/
 │   │       ├── guardrails.mjs         # Prompt-injection scanner + PII/secret redactor
 │   │       ├── mcp-client.mjs         # @modelcontextprotocol/sdk client + atomic refresh + size limits
 │   │       ├── mcp-proxy.mjs          # Authenticated MCP stdio proxy server adapter
-│   │       ├── policy.mjs             # PolicyEngine + canonical SHA-256 hash helper
+│   │       ├── policy.mjs             # PolicyEngine (strict global floor) + canonical SHA-256 hash helper
+│   │       ├── policy-store.mjs       # InMemory/PostgresPolicyStore (soft-revoke, guardrail lock)
+│   │       ├── agents.mjs             # InMemory/PostgresAgentRegistry (CSPRNG + SHA-256 hash only)
 │   │       ├── rate-limiter.mjs       # InMemoryRateLimiter + Lua RedisRateLimiter
 │   │       ├── replay.mjs             # Redacted SessionRecorder + canary replay runner
 │   │       ├── server.mjs             # HTTP gateway + admin/agent/tools/metrics API
@@ -62,13 +65,16 @@ agent-gateway/
 │       ├── tsconfig.json
 │       ├── vite.config.ts
 │       └── src/
-│           ├── App.tsx                # Admin-authenticated Inbox, Audit Log, Metrics & MCP Tools tabs
-│           ├── index.css
+│           ├── App.tsx                # Admin-authenticated Inbox, Audit Log, Metrics, Sessions, Agents & MCP Tools tabs
+│           ├── SessionTracesTab.tsx   # Paginated Session Traces explorer, filters, redacted detail & replay UI
+│           ├── AgentsTab.tsx          # Agent registration, rotate/revoke/disable, one-time token banner & policy admin
+│           ├── index.css              # Dark charcoal theme with restrained purple accent
 │           ├── main.tsx
 │           └── vite-env.d.ts
 ├── infra/postgres/
 │   ├── 001_init.sql                   # Schema + append-only triggers (privileged owner role)
-│   └── 002_app_role.sh                # Least-privilege nexora_app runtime role provisioning
+│   ├── 002_app_role.sh                # Least-privilege nexora_app runtime role provisioning
+│   └── 003_agents_and_policies.sql    # Persistent agents & policy_rules tables + column grants
 ├── evals/
 │   ├── attacks.json                   # 30 synthetic attack cases + 15 benign baseline cases
 │   ├── run-eval.mjs                   # Attack block rate, false positives, latency percentiles
@@ -81,7 +87,8 @@ agent-gateway/
     ├── security-phase2.test.mjs       # Metrics auth, bypass block, size, route params, refresh (6)
     ├── strict-quarantine.test.mjs     # Strict fail-closed output/input quarantine tests (4)
     ├── rbac-and-interop.test.mjs      # Agent RBAC, live streamable HTTP MCP & stdio proxy tests (4)
-    └── session-traces-postgres.test.mjs # PG session trace contract, ownership race (403) & replay tests (7)
+    ├── session-traces-postgres.test.mjs # PG session trace contract, ownership race (403) & replay tests (7)
+    └── agents-and-policies.test.mjs   # Multi-agent lifecycle, rotation, revocation, policy floor & PG contracts (4)
 ```
 
 ## Implementation & Verification Matrix
@@ -192,7 +199,7 @@ npm run dev     # http://localhost:5173
 npm run build   # outputs apps/dashboard/dist/
 ```
 
-Enter your admin Bearer token in the dashboard header to access **Metrics**, **Approval Inbox**, **Audit Log**, and **MCP Tools** (`GET /api/tools` + `POST /api/tools/refresh`).
+Enter your admin Bearer token in the dashboard header and click **Connect** to access **Metrics**, **Approval Inbox**, **Audit Log**, **Session Traces** (paginated search/filtering by session ID & agent ID, redacted event history with timestamp/latency/risk/redactions, and authenticated replay with regression reporting), **Agents** (agent registration with one-time token reveal, enable/disable, token rotation/revocation, and dynamic policy administration under the global security floor), and **MCP Tools** (`GET /api/tools` + `POST /api/tools/refresh`).
 
 ### Docker Compose (Not Yet Tested in This Environment)
 
@@ -205,7 +212,7 @@ docker compose up --build
 ## Tests, Evaluations & Type Checks
 
 ```bash
-npm test                                    # 55 tests (gateway, Phase 1, MCP, Phase 2, quarantine, RBAC, session traces + race)
+npm test                                    # 59 tests (gateway, Phase 1, MCP, Phase 2, quarantine, RBAC, traces, agents/policies)
 npm run demo                                # Malicious email -> CRM delete blocked -> rejected
 npm run eval                                # 30-attack / 15-benign starter suite
 npm run eval:replay                         # 3 deliberate regression checks (synthetic canaries)
@@ -216,8 +223,8 @@ cd apps/dashboard && npm run build          # tsc -b && vite build
 ### Latest Verified Results (Node `v20.17.0`, `@modelcontextprotocol/sdk` `1.32.3`)
 
 - **`apps/gateway` `npm run typecheck`:** PASS (`0` diagnostics)
-- **`apps/dashboard` `npm run build`:** PASS (`dist/assets/index-FaqrEHCt.js 232.73 kB`, `831 ms`)
-- **`npm test`:** **55 / 55 passed** (`5165.5 ms`, includes live loopback Streamable HTTP tests + deterministic ownership race test)
+- **`apps/dashboard` `npm run build`:** PASS (`dist/assets/index-BfFZc1zK.js 261.87 kB`, `1.14s`)
+- **`npm test`:** **59 / 59 passed** (`12393.0 ms`, includes multi-agent lifecycle, rotation/revocation, policy floor enforcement, live MCP stdio/HTTP tests, deterministic ownership race, and SQLi/NUL-byte/offset bounds checks)
 - **`npm run demo`:** PASS (strict quarantine + 2 redactions + approval rejected + audit chain valid + replay baseline passed)
-- **`npm run eval`:** **30 / 30 (100%)** attacks blocked/flagged, **0 / 15 (0%)** benign wrongly blocked; in-process latency `p50 0.124 ms / p95 0.939 ms / p99 8.52 ms`
+- **`npm run eval`:** **30 / 30 (100%)** attacks blocked/flagged, **0 / 15 (0%)** benign wrongly blocked; in-process latency `p50 0.148 ms / p95 1.097 ms / p99 9.593 ms`
 - **`npm run eval:replay`:** **3 / 3 (100%)** deliberate regressions caught; `0` false alarms on baseline

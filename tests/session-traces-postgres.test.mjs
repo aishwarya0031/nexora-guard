@@ -93,20 +93,41 @@ function createMockSessionPool({ failNextUpdate = false } = {}) {
       const row = rows.get(String(params[0]));
       return { rows: row ? [structuredClone(row)] : [] };
     }
-    if (sql.includes('jsonb_array_length(events) AS event_count')) {
+    if (sql.includes('COUNT(*)::int AS total FROM session_traces') || sql.includes('jsonb_array_length(events) AS event_count')) {
+      const isCount = sql.includes('COUNT(*)::int AS total FROM session_traces');
       let list = Array.from(rows.values());
+      const likeToRegExp = (pattern) => {
+        const inner = String(pattern).replace(/\\(.)|([.*+?^${}()|[\]])/g, (_, esc, special) =>
+          esc ? esc.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') : `\\${special}`
+        );
+        return new RegExp(inner.replace(/(^|[^\\])%/g, '$1.*').replace(/(^|[^\\])_/g, '$1.'), 'i');
+      };
+      // Match placeholders dynamically in SQL order
+      const condMatches = [...sql.matchAll(/(agent_id = \$\d+|session_id = \$\d+|agent_id ILIKE \$\d+ ESCAPE|session_id ILIKE \$\d+ ESCAPE|\(session_id ILIKE \$\d+ ESCAPE.*?\)|recorded_at >= \$\d+)/g)];
       let pIdx = 0;
-      if (sql.includes('agent_id = $')) {
-        const val = String(params[pIdx++]);
-        list = list.filter((r) => r.agent_id === val);
+      for (const m of condMatches) {
+        const cond = m[0];
+        const val = params[pIdx++];
+        if (cond.startsWith('agent_id =')) {
+          list = list.filter((r) => r.agent_id === String(val));
+        } else if (cond.startsWith('session_id =')) {
+          list = list.filter((r) => r.session_id === String(val));
+        } else if (cond.startsWith('agent_id ILIKE')) {
+          const re = likeToRegExp(val);
+          list = list.filter((r) => re.test(r.agent_id));
+        } else if (cond.startsWith('session_id ILIKE')) {
+          const re = likeToRegExp(val);
+          list = list.filter((r) => re.test(r.session_id));
+        } else if (cond.startsWith('(session_id ILIKE')) {
+          const re = likeToRegExp(val);
+          list = list.filter((r) => re.test(r.session_id) || re.test(r.agent_id));
+        } else if (cond.startsWith('recorded_at >=')) {
+          const ms = Date.parse(String(val));
+          list = list.filter((r) => r.recorded_at.getTime() >= ms);
+        }
       }
-      if (sql.includes('session_id = $')) {
-        const val = String(params[pIdx++]);
-        list = list.filter((r) => r.session_id === val);
-      }
-      if (sql.includes('recorded_at >= $')) {
-        const ms = Date.parse(String(params[pIdx++]));
-        list = list.filter((r) => r.recorded_at.getTime() >= ms);
+      if (isCount) {
+        return { rows: [{ total: list.length }] };
       }
       const limit = Number(params[pIdx++]);
       const offset = Number(params[pIdx++]);
@@ -116,13 +137,17 @@ function createMockSessionPool({ failNextUpdate = false } = {}) {
           a.session_id.localeCompare(b.session_id)
       );
       return {
-        rows: list.slice(offset, offset + limit).map((r) => ({
-          session_id: r.session_id,
-          agent_id: r.agent_id,
-          recorded_at: r.recorded_at,
-          label: r.label,
-          event_count: r.events.length,
-        })),
+        rows: list.slice(offset, offset + limit).map((r) => {
+          const lastEv = r.events.length > 0 ? r.events[r.events.length - 1] : null;
+          return {
+            session_id: r.session_id,
+            agent_id: r.agent_id,
+            recorded_at: r.recorded_at,
+            last_activity_at: lastEv?.timestamp || r.recorded_at.toISOString(),
+            label: r.label,
+            event_count: r.events.length,
+          };
+        }),
       };
     }
     throw new Error(`Unexpected SQL: ${sql}`);
@@ -478,6 +503,44 @@ test('Admin-authenticated GET /api/sessions and GET /api/sessions/:id inspect pa
   const listBody = await listRes.json();
   assert.equal(listBody.sessions.length, 1);
   assert.equal(listBody.sessions[0].eventCount, 2);
+  assert.equal(listBody.total, 1);
+  assert.equal(listBody.hasMore, false);
+  assert.ok(listBody.sessions[0].lastActivityAt);
+
+  // Substring search filters work and escape SQL LIKE wildcards safely
+  const searchHit = await dispatchHttp(server, '/api/sessions?sessionQuery=api-1&agentQuery=notes', {
+    headers: { Authorization: 'Bearer admin-token-trace-123456' },
+  });
+  assert.equal(searchHit.status, 200);
+  assert.equal((await searchHit.json()).sessions.length, 1);
+
+  const wildcardMiss = await dispatchHttp(server, '/api/sessions?sessionQuery=%25', {
+    headers: { Authorization: 'Bearer admin-token-trace-123456' },
+  });
+  assert.equal(wildcardMiss.status, 200);
+  assert.equal((await wildcardMiss.json()).sessions.length, 0);
+
+  // SQLi payloads and extreme pagination offsets never trigger HTTP 500
+  const sqliRes = await dispatchHttp(
+    server,
+    `/api/sessions?sessionQuery=${encodeURIComponent("' OR 1=1 --")}&agentQuery=${encodeURIComponent("'; DROP TABLE session_traces; --")}`,
+    { headers: { Authorization: 'Bearer admin-token-trace-123456' } }
+  );
+  assert.equal(sqliRes.status, 200);
+  assert.equal((await sqliRes.json()).total, 0);
+
+  const hugeOffsetRes = await dispatchHttp(server, '/api/sessions?limit=2&offset=1e20', {
+    headers: { Authorization: 'Bearer admin-token-trace-123456' },
+  });
+  assert.equal(hugeOffsetRes.status, 200);
+  const hugeOffsetBody = await hugeOffsetRes.json();
+  assert.equal(hugeOffsetBody.offset, 1_000_000);
+  assert.equal(hugeOffsetBody.sessions.length, 0);
+
+  const nullByteRes = await dispatchHttp(server, '/api/sessions?sessionQuery=test%00null', {
+    headers: { Authorization: 'Bearer admin-token-trace-123456' },
+  });
+  assert.equal(nullByteRes.status, 400);
 
   const detailRes = await dispatchHttp(server, '/api/sessions/sess-api-1?eventsLimit=1&eventsOffset=1', {
     headers: { Authorization: 'Bearer admin-token-trace-123456' },
@@ -487,6 +550,17 @@ test('Admin-authenticated GET /api/sessions and GET /api/sessions/:id inspect pa
   assert.equal(detailBody.eventCount, 2);
   assert.equal(detailBody.events.length, 1);
   assert.equal(detailBody.events[0].index, 1);
+  assert.ok(detailBody.events[0].timestamp);
+  assert.equal(typeof detailBody.events[0].latencyMs, 'number');
+  assert.equal(typeof detailBody.events[0].riskLevel, 'string');
+
+  const hugeEvOffsetRes = await dispatchHttp(
+    server,
+    '/api/sessions/sess-api-1?eventsLimit=25&eventsOffset=1e20',
+    { headers: { Authorization: 'Bearer admin-token-trace-123456' } }
+  );
+  assert.equal(hugeEvOffsetRes.status, 200);
+  assert.equal((await hugeEvOffsetRes.json()).eventsOffset, 1_000_000);
 
   // Missing session -> 404; malformed ID -> 400
   assert.equal(
@@ -504,6 +578,21 @@ test('Admin-authenticated GET /api/sessions and GET /api/sessions/:id inspect pa
       })
     ).status,
     400
+  );
+
+  // Unauthenticated & agent tokens denied on replay endpoint as well
+  assert.equal(
+    (await dispatchHttp(server, '/api/sessions/sess-api-1/replay', { method: 'POST' })).status,
+    401
+  );
+  assert.equal(
+    (
+      await dispatchHttp(server, '/api/sessions/sess-api-1/replay', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer agent-token-trace-123456' },
+      })
+    ).status,
+    401
   );
 
   // Replay works with async PostgresSessionRecorder

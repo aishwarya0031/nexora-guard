@@ -67,6 +67,9 @@ function stripSensitiveKeys(value) {
  * @param {number} params.expectedRedactionCount
  * @param {Record<string, number>} [params.expectedRedactionCategories]
  * @param {boolean} [params.usedApprovalId]
+ * @param {string} [params.timestamp]
+ * @param {number} [params.latencyMs]
+ * @param {import('./types.d.ts').RiskLevel} [params.riskLevel]
  * @param {Record<string, unknown>} [params.metadata]
  * @param {'redacted' | 'hash_only'} captureArgsMode
  */
@@ -86,6 +89,11 @@ function buildSanitizedEvent(params, captureArgsMode) {
   );
 
   return {
+    ...(typeof params.timestamp === 'string' && params.timestamp ? { timestamp: params.timestamp } : {}),
+    ...(typeof params.latencyMs === 'number' && Number.isFinite(params.latencyMs)
+      ? { latencyMs: Number(params.latencyMs.toFixed(3)) }
+      : {}),
+    ...(typeof params.riskLevel === 'string' && params.riskLevel ? { riskLevel: params.riskLevel } : {}),
     serverId: params.serverId,
     toolName: params.toolName,
     args: structuredClone(safeArgs),
@@ -102,22 +110,40 @@ function buildSanitizedEvent(params, captureArgsMode) {
 }
 
 /**
- * Clamps safe pagination options for session listing endpoints.
- * @param {{ limit?: number; offset?: number; agentId?: string; sessionId?: string; since?: string }} [filters]
+ * Escapes LIKE/ILIKE wildcard characters so user search strings match literally.
+ * @param {string} value
+ */
+function escapeLikePattern(value) {
+  return value.replace(/[\\%_]/g, '\\$&');
+}
+
+/**
+ * Clamps safe pagination options and search filters for session listing endpoints.
+ * @param {{ limit?: number; offset?: number; agentId?: string; sessionId?: string; q?: string; agentQuery?: string; sessionQuery?: string; since?: string }} [filters]
  */
 function normalizeListFilters(filters = {}) {
   const rawLimit = Number(filters.limit);
   const rawOffset = Number(filters.offset);
   const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(Math.trunc(rawLimit), 1), 200) : 50;
-  const offset = Number.isFinite(rawOffset) ? Math.max(Math.trunc(rawOffset), 0) : 0;
-  const agentId = typeof filters.agentId === 'string' && filters.agentId.trim() ? filters.agentId.trim() : undefined;
-  const sessionId = typeof filters.sessionId === 'string' && filters.sessionId.trim() ? filters.sessionId.trim() : undefined;
+  const offset = Number.isFinite(rawOffset)
+    ? Math.min(Math.max(Math.trunc(rawOffset), 0), 1_000_000)
+    : 0;
+  const clean = (v) => {
+    if (typeof v !== 'string') return undefined;
+    const stripped = v.replace(/\0/g, '').trim();
+    return stripped ? stripped.slice(0, 128) : undefined;
+  };
+  const agentId = clean(filters.agentId);
+  const sessionId = clean(filters.sessionId);
+  const q = clean(filters.q);
+  const agentQuery = clean(filters.agentQuery);
+  const sessionQuery = clean(filters.sessionQuery);
   let since;
   if (typeof filters.since === 'string' && filters.since.trim()) {
     const ms = Date.parse(filters.since.trim());
     if (Number.isFinite(ms)) since = new Date(ms).toISOString();
   }
-  return { limit, offset, agentId, sessionId, since };
+  return { limit, offset, agentId, sessionId, q, agentQuery, sessionQuery, since };
 }
 
 /**
@@ -242,21 +268,56 @@ export class SessionRecorder {
   }
 
   /**
-   * @param {{ limit?: number; offset?: number; agentId?: string; sessionId?: string; since?: string }} [filters]
+   * @param {{ limit?: number; offset?: number; agentId?: string; sessionId?: string; q?: string; agentQuery?: string; sessionQuery?: string; since?: string }} [filters]
    */
-  list(filters = {}) {
-    const { limit, offset, agentId, sessionId, since } = normalizeListFilters(filters);
+  _filterItems(filters = {}) {
+    const { agentId, sessionId, q, agentQuery, sessionQuery, since } = normalizeListFilters(filters);
     let items = Array.from(this.traces.values());
     if (agentId) items = items.filter((t) => t.agentId === agentId);
     if (sessionId) items = items.filter((t) => t.sessionId === sessionId);
+    if (agentQuery) {
+      const needle = agentQuery.toLowerCase();
+      items = items.filter((t) => t.agentId.toLowerCase().includes(needle));
+    }
+    if (sessionQuery) {
+      const needle = sessionQuery.toLowerCase();
+      items = items.filter((t) => t.sessionId.toLowerCase().includes(needle));
+    }
+    if (q) {
+      const needle = q.toLowerCase();
+      items = items.filter(
+        (t) =>
+          t.sessionId.toLowerCase().includes(needle) || t.agentId.toLowerCase().includes(needle)
+      );
+    }
     if (since) items = items.filter((t) => Date.parse(t.recordedAt) >= Date.parse(since));
+    return items;
+  }
+
+  /**
+   * @param {{ limit?: number; offset?: number; agentId?: string; sessionId?: string; q?: string; agentQuery?: string; sessionQuery?: string; since?: string }} [filters]
+   */
+  count(filters = {}) {
+    return this._filterItems(filters).length;
+  }
+
+  /**
+   * @param {{ limit?: number; offset?: number; agentId?: string; sessionId?: string; q?: string; agentQuery?: string; sessionQuery?: string; since?: string }} [filters]
+   */
+  list(filters = {}) {
+    const { limit, offset } = normalizeListFilters(filters);
+    const items = this._filterItems(filters);
     items.sort((a, b) => Date.parse(b.recordedAt) - Date.parse(a.recordedAt));
-    return items.slice(offset, offset + limit).map((t) => ({
-      sessionId: t.sessionId,
-      agentId: t.agentId,
-      recordedAt: t.recordedAt,
-      eventCount: t.events.length,
-    }));
+    return items.slice(offset, offset + limit).map((t) => {
+      const lastEvent = t.events.length > 0 ? t.events[t.events.length - 1] : null;
+      return {
+        sessionId: t.sessionId,
+        agentId: t.agentId,
+        recordedAt: t.recordedAt,
+        lastActivityAt: lastEvent?.timestamp || t.recordedAt,
+        eventCount: t.events.length,
+      };
+    });
   }
 }
 
@@ -415,36 +476,73 @@ export class PostgresSessionRecorder {
   }
 
   /**
-   * Lists session trace summaries with safe pagination and optional filters.
-   * @param {{ limit?: number; offset?: number; agentId?: string; sessionId?: string; since?: string }} [filters]
+   * Builds parameterized SQL WHERE clauses for list/count queries.
+   * @param {{ limit?: number; offset?: number; agentId?: string; sessionId?: string; q?: string; agentQuery?: string; sessionQuery?: string; since?: string }} [filters]
    */
-  async list(filters = {}) {
-    const { limit, offset, agentId, sessionId, since } = normalizeListFilters(filters);
+  _buildWhereClause(filters = {}) {
+    const normalized = normalizeListFilters(filters);
     const clauses = [];
     /** @type {unknown[]} */
     const params = [];
 
-    if (agentId) {
-      params.push(agentId);
+    if (normalized.agentId) {
+      params.push(normalized.agentId);
       clauses.push(`agent_id = $${params.length}`);
     }
-    if (sessionId) {
-      params.push(sessionId);
+    if (normalized.sessionId) {
+      params.push(normalized.sessionId);
       clauses.push(`session_id = $${params.length}`);
     }
-    if (since) {
-      params.push(since);
+    if (normalized.agentQuery) {
+      params.push(`%${escapeLikePattern(normalized.agentQuery)}%`);
+      clauses.push(`agent_id ILIKE $${params.length} ESCAPE '\\'`);
+    }
+    if (normalized.sessionQuery) {
+      params.push(`%${escapeLikePattern(normalized.sessionQuery)}%`);
+      clauses.push(`session_id ILIKE $${params.length} ESCAPE '\\'`);
+    }
+    if (normalized.q) {
+      params.push(`%${escapeLikePattern(normalized.q)}%`);
+      const p = `$${params.length}`;
+      clauses.push(`(session_id ILIKE ${p} ESCAPE '\\' OR agent_id ILIKE ${p} ESCAPE '\\')`);
+    }
+    if (normalized.since) {
+      params.push(normalized.since);
       clauses.push(`recorded_at >= $${params.length}`);
     }
 
     const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+    return { where, params, limit: normalized.limit, offset: normalized.offset };
+  }
+
+  /**
+   * Counts total sessions matching the given filters (for bounded pagination UI).
+   * @param {{ limit?: number; offset?: number; agentId?: string; sessionId?: string; q?: string; agentQuery?: string; sessionQuery?: string; since?: string }} [filters]
+   */
+  async count(filters = {}) {
+    const { where, params } = this._buildWhereClause(filters);
+    const res = await this.pool.query(
+      `SELECT COUNT(*)::int AS total FROM session_traces ${where}`,
+      params
+    );
+    return Number(res.rows[0]?.total || 0);
+  }
+
+  /**
+   * Lists session trace summaries with safe pagination and optional filters.
+   * @param {{ limit?: number; offset?: number; agentId?: string; sessionId?: string; q?: string; agentQuery?: string; sessionQuery?: string; since?: string }} [filters]
+   */
+  async list(filters = {}) {
+    const { where, params, limit, offset } = this._buildWhereClause(filters);
     params.push(limit);
     const limitParam = `$${params.length}`;
     params.push(offset);
     const offsetParam = `$${params.length}`;
 
     const res = await this.pool.query(
-      `SELECT session_id, agent_id, recorded_at, label, jsonb_array_length(events) AS event_count
+      `SELECT session_id, agent_id, recorded_at, label,
+              jsonb_array_length(events) AS event_count,
+              COALESCE(NULLIF(events -> -1 ->> 'timestamp', ''), recorded_at::text) AS last_activity_at
        FROM session_traces
        ${where}
        ORDER BY recorded_at DESC, session_id ASC
@@ -452,14 +550,25 @@ export class PostgresSessionRecorder {
       params
     );
 
-    return res.rows.map((row) => ({
-      sessionId: String(row.session_id),
-      agentId: String(row.agent_id),
-      recordedAt:
-        row.recorded_at instanceof Date ? row.recorded_at.toISOString() : String(row.recorded_at || ''),
-      ...(typeof row.label === 'string' ? { label: row.label } : {}),
-      eventCount: Number(row.event_count || 0),
-    }));
+    return res.rows.map((row) => {
+      const recordedAt =
+        row.recorded_at instanceof Date ? row.recorded_at.toISOString() : String(row.recorded_at || '');
+      const rawLast = row.last_activity_at;
+      const lastActivityAt =
+        rawLast instanceof Date
+          ? rawLast.toISOString()
+          : typeof rawLast === 'string' && rawLast.trim()
+            ? rawLast.trim()
+            : recordedAt;
+      return {
+        sessionId: String(row.session_id),
+        agentId: String(row.agent_id),
+        recordedAt,
+        lastActivityAt,
+        ...(typeof row.label === 'string' ? { label: row.label } : {}),
+        eventCount: Number(row.event_count || 0),
+      };
+    });
   }
 }
 

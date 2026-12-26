@@ -146,6 +146,9 @@ export class SecurityGateway {
           expectedRedactionCount: redactions.count,
           expectedRedactionCategories: redactions.categories,
           usedApprovalId: Boolean(req.approvalId),
+          timestamp: auditEntry.timestamp,
+          latencyMs,
+          riskLevel,
           metadata: /** @type {Record<string, unknown>} */ (metadataRedaction.redacted),
         });
       }
