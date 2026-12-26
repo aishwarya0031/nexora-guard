@@ -18,6 +18,7 @@
 | H — Documentation Suite | **DONE** | `README.md`, `ARCHITECTURE.md`, `SECURITY_REVIEW.md`, `DEPLOYMENT_GUIDE.md`, `OPERATIONS_RUNBOOK.md`, `CONTRIBUTING.md`, `CHANGELOG.md`, `PROJECT_COMPLETION.md` |
 | I — Regression & Security Evaluation | **DONE** | 59/59 tests, 0 typecheck diagnostics, dashboard build PASS, demo PASS, eval 30/30 (0/15 FP), replay 3/3 |
 | J — Final Polish & GitHub Release | **DONE** | Merged into `main`, pushed to GitHub (`origin/main`), and tagged `v1.0.0` |
+| K — Professional 8–10 Min Product Demo | **DONE** | `DEMO_GUIDE.md`, `scripts/demo-full-product.mjs` (isolated + `--live`), `scripts/demo-reset.mjs`; verified on live Docker |
 
 ## Git Branches & Key Commits
 
