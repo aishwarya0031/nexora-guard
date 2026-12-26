@@ -118,6 +118,21 @@ export default function AgentsTab({
   const [ruleRateWin, setRuleRateWin] = useState('');
   const [ruleReason, setRuleReason] = useState('');
 
+  // Read-only Policy Tester state
+  const [testAgentId, setTestAgentId] = useState('');
+  const [testServerId, setTestServerId] = useState('notes');
+  const [testToolName, setTestToolName] = useState('search');
+  const [testResult, setTestResult] = useState<{
+    action: string;
+    riskLevel: string;
+    matchedRule: string;
+    reason: string;
+    rateLimit: { maxRequests: number; windowSeconds: number };
+    redactOutput: boolean;
+    scanOutputForInjection: boolean;
+    quarantineOnHighInjection: boolean;
+  } | null>(null);
+
   const reqIdRef = useRef(0);
 
   const clearLocalState = useCallback(() => {
@@ -326,6 +341,22 @@ export default function AgentsTab({
       `revoke-rule:${rule.id}`
     );
     if (data) await fetchAll();
+  }
+
+  async function handleTestPolicy(e: FormEvent) {
+    e.preventDefault();
+    const data = await apiPost(
+      '/api/policies/evaluate',
+      {
+        agentId: testAgentId.trim(),
+        serverId: testServerId.trim(),
+        toolName: testToolName.trim(),
+      },
+      'test-policy'
+    );
+    if (data?.evaluation) {
+      setTestResult(data.evaluation);
+    }
   }
 
   async function copyOneTimeToken() {
@@ -758,6 +789,50 @@ export default function AgentsTab({
                 ))}
               </tbody>
             </table>
+          </div>
+        )}
+
+        <div className="muted" style={{ fontSize: '0.76rem', fontWeight: 600, marginBottom: 6 }}>
+          TEST POLICY DECISION (DRY-RUN, NO TOOL EXECUTED)
+        </div>
+        <form className="filter-bar" onSubmit={handleTestPolicy} style={{ marginBottom: testResult ? 10 : 14 }}>
+          <input
+            className="input"
+            type="text"
+            placeholder="Agent ID (optional)"
+            value={testAgentId}
+            onChange={(e) => setTestAgentId(e.target.value)}
+            style={{ minWidth: 160 }}
+          />
+          <input
+            className="input"
+            type="text"
+            placeholder="Server ID"
+            value={testServerId}
+            onChange={(e) => setTestServerId(e.target.value)}
+            required
+            style={{ width: 130 }}
+          />
+          <input
+            className="input"
+            type="text"
+            placeholder="Tool name"
+            value={testToolName}
+            onChange={(e) => setTestToolName(e.target.value)}
+            required
+            style={{ minWidth: 160 }}
+          />
+          <button type="submit" className="btn btn-secondary" disabled={busyKey === 'test-policy'}>
+            {busyKey === 'test-policy' ? 'Evaluating…' : 'Evaluate'}
+          </button>
+        </form>
+        {testResult && (
+          <div className="replay-summary" style={{ marginBottom: 14 }}>
+            <ActionBadge action={testResult.action} />{' '}
+            <span className="mono" style={{ fontSize: '0.78rem' }}>
+              risk={testResult.riskLevel} · rule={testResult.matchedRule} · rl={testResult.rateLimit.maxRequests}/{testResult.rateLimit.windowSeconds}s · redact={String(testResult.redactOutput)} · scan={String(testResult.scanOutputForInjection)} · quarantine={String(testResult.quarantineOnHighInjection)}
+            </span>
+            <div className="muted" style={{ fontSize: '0.78rem', marginTop: 4 }}>{testResult.reason}</div>
           </div>
         )}
 
