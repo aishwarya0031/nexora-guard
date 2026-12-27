@@ -12,6 +12,7 @@ import { InMemoryToolPinStore } from '../tool-pins.mjs';
 import { InMemoryWebhookStore } from '../webhooks.mjs';
 import { InMemoryAuditCheckpointStore, createAuditCheckpointSigner } from '../audit-checkpoints.mjs';
 import { InMemoryAccountFlowStore } from '../account-flows.mjs';
+import { LoginAttemptThrottle } from '../login-throttle.mjs';
 import { EventStreamBroker } from '../events.mjs';
 import { createEmailSender } from '../email.mjs';
 import { SsrfBlockedError } from '../ssrf.mjs';
@@ -62,6 +63,7 @@ export function createFastifyApp(deps) {
       verifyPublicKeys: config.auditVerifyPublicKeys || {},
     }),
     accountFlowStore = new InMemoryAccountFlowStore(tenantStore),
+    loginThrottle = new LoginAttemptThrottle(),
     emailSender = createEmailSender({ driver: 'console' }),
     eventBroker = new EventStreamBroker(),
     policySync = null,
@@ -206,6 +208,7 @@ export function createFastifyApp(deps) {
     checkpointStore,
     checkpointSigner,
     accountFlowStore,
+    loginThrottle,
     emailSender,
     eventBroker,
     policySync,

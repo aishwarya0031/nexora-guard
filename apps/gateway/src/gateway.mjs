@@ -33,6 +33,7 @@ export class SecurityGateway {
    * @param {import('./replay.mjs').SessionRecorder | import('./replay.mjs').PostgresSessionRecorder} [deps.sessionRecorder]
    * @param {(req: import('./types.d.ts').ToolCallRequest, executionTicket?: object) => Promise<unknown>} [deps.defaultUpstreamExecutor]
    * @param {((event: { tenantId: string; type: string; approval: import('./types.d.ts').ApprovalRequest }) => Promise<void> | void) | null} [deps.onApprovalEvent]
+   * @param {import('./scanners/index.mjs').ContentScanner | null} [deps.contentScanner]
    */
   constructor(deps) {
     this.policyEngine = deps.policyEngine;
@@ -41,6 +42,7 @@ export class SecurityGateway {
     this.approvalInbox = deps.approvalInbox || new ApprovalInbox();
     this.sessionRecorder = deps.sessionRecorder || new SessionRecorder();
     this.onApprovalEvent = deps.onApprovalEvent || null;
+    this.contentScanner = deps.contentScanner || null;
     this.defaultUpstreamExecutor =
       deps.defaultUpstreamExecutor ||
       (async (req) => ({ ok: true, simulated: true, tool: `${req.serverId}:${req.toolName}` }));
@@ -89,7 +91,9 @@ export class SecurityGateway {
 
     const argsRedaction = redactSensitiveData(args, 'args');
     const metadataRedaction = redactSensitiveData(req.metadata || {}, 'args');
-    const argInjectionFlags = scanForPromptInjection(args, 'args');
+    const argInjectionFlags = this.contentScanner
+      ? await this.contentScanner.scan(args, 'args')
+      : scanForPromptInjection(args, 'args');
     /** @type {import('./types.d.ts').GuardrailFinding[]} */
     const allFlags = [...argInjectionFlags, ...argsRedaction.findings];
     const totalRedactions = { ...argsRedaction.summary.categories };
@@ -292,7 +296,9 @@ export class SecurityGateway {
     let quarantined = false;
 
     if (evaluation.scanOutputForInjection) {
-      const outputInjectionFlags = scanForPromptInjection(rawOutput, 'output');
+      const outputInjectionFlags = this.contentScanner
+        ? await this.contentScanner.scan(rawOutput, 'output')
+        : scanForPromptInjection(rawOutput, 'output');
       allFlags.push(...outputInjectionFlags);
       if (
         outputInjectionFlags.some(

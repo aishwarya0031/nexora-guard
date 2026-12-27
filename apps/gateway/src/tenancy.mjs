@@ -40,8 +40,77 @@ export function hasRole(userRole, minRole) {
   return ROLE_RANK[/** @type {keyof typeof ROLE_RANK} */ (userRole)] >= ROLE_RANK[minRole];
 }
 
+const SCRYPT_N = 16384;
+const SCRYPT_R = 8;
+const SCRYPT_P = 1;
+const SCRYPT_KEYLEN = 64;
+
+function scryptAsync(password, salt, keylen, options) {
+  return new Promise((resolve, reject) => {
+    crypto.scrypt(password, salt, keylen, options, (err, derived) => {
+      if (err) reject(err);
+      else resolve(derived);
+    });
+  });
+}
+
 /**
- * Hashes a user password with scrypt + 16-byte random salt.
+ * Hashes a user password asynchronously using scrypt (`scrypt2:N:r:p:salt:hash`)
+ * so the Node.js event loop stays responsive under concurrent logins.
+ * @param {string} password
+ * @returns {Promise<string>}
+ */
+export async function hashPasswordAsync(password) {
+  if (typeof password !== 'string' || password.length < 10) {
+    throw new TenancyError('Password must be at least 10 characters long', 400, 'WEAK_PASSWORD');
+  }
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = /** @type {Buffer} */ (
+    await scryptAsync(password, salt, SCRYPT_KEYLEN, { N: SCRYPT_N, r: SCRYPT_R, p: SCRYPT_P })
+  );
+  return `scrypt2:${SCRYPT_N}:${SCRYPT_R}:${SCRYPT_P}:${salt}:${derived.toString('hex')}`;
+}
+
+/**
+ * Constant-time async password verification supporting BOTH upgraded
+ * `scrypt2:<N>:<r>:<p>:<salt>:<hash>` and legacy `scrypt:<salt>:<hash>` hashes.
+ * @param {string} password
+ * @param {string | null | undefined} stored
+ * @returns {Promise<boolean>}
+ */
+export async function verifyPasswordAsync(password, stored) {
+  if (typeof password !== 'string' || typeof stored !== 'string') return false;
+  const parts = stored.split(':');
+  if (parts.length === 3 && parts[0] === 'scrypt') {
+    const [, salt, expectedHex] = parts;
+    if (!salt || !/^[a-f0-9]{128}$/i.test(expectedHex)) return false;
+    const derived = /** @type {Buffer} */ (await scryptAsync(password, salt, 64, {}));
+    const expected = Buffer.from(expectedHex, 'hex');
+    return derived.length === expected.length && crypto.timingSafeEqual(derived, expected);
+  }
+  if (parts.length === 6 && parts[0] === 'scrypt2') {
+    const n = Number(parts[1]);
+    const r = Number(parts[2]);
+    const p = Number(parts[3]);
+    const salt = parts[4];
+    const expectedHex = parts[5];
+    if (!Number.isInteger(n) || !Number.isInteger(r) || !Number.isInteger(p) || !salt || !/^[a-f0-9]{128}$/i.test(expectedHex)) {
+      return false;
+    }
+    const derived = /** @type {Buffer} */ (await scryptAsync(password, salt, 64, { N: n, r, p }));
+    const expected = Buffer.from(expectedHex, 'hex');
+    return derived.length === expected.length && crypto.timingSafeEqual(derived, expected);
+  }
+  return false;
+}
+
+/** @param {string | null | undefined} stored */
+export function needsPasswordRehash(stored) {
+  return typeof stored === 'string' && stored.startsWith('scrypt:');
+}
+
+/**
+ * Hashes a user password with scrypt + 16-byte random salt (sync legacy helper).
  * @param {string} password
  * @returns {string}
  */
@@ -362,6 +431,15 @@ export class InMemoryTenantStore {
       if (u.email === e) return { ...u };
     }
     return null;
+  }
+
+  /** @param {string} userId @param {string} newHash */
+  async updateUserPasswordHash(userId, newHash) {
+    const u = this.users.get(userId);
+    if (!u) return false;
+    u.passwordHash = newHash;
+    u.updatedAt = new Date().toISOString();
+    return true;
   }
 
   /** @param {string} userId */
@@ -784,6 +862,15 @@ export class PostgresTenantStore {
     if (res.rows.length === 0) return null;
     const r = res.rows[0];
     return { ...mapUser(r), passwordHash: r.password_hash ? String(r.password_hash) : null };
+  }
+
+  /** @param {string} userId @param {string} newHash */
+  async updateUserPasswordHash(userId, newHash) {
+    const res = await this.pool.query(
+      'UPDATE users SET password_hash = $2, updated_at = NOW() WHERE id = $1 RETURNING id',
+      [userId, newHash]
+    );
+    return res.rows.length > 0;
   }
 
   /** @param {string} userId */

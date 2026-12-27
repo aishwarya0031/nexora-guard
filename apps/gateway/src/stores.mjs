@@ -6,6 +6,7 @@ import { InMemoryAgentRegistry, PostgresAgentRegistry } from './agents.mjs';
 import { InMemoryPolicyStore, PostgresPolicyStore } from './policy-store.mjs';
 import { InMemoryTenantStore, PostgresTenantStore } from './tenancy.mjs';
 import { InMemoryAccountFlowStore, PostgresAccountFlowStore } from './account-flows.mjs';
+import { LoginAttemptThrottle } from './login-throttle.mjs';
 import { EventStreamBroker } from './events.mjs';
 import { createEmailSender } from './email.mjs';
 import { InMemoryToolPinStore, PostgresToolPinStore } from './tool-pins.mjs';
@@ -183,6 +184,7 @@ export async function createRuntimeStores(config, overrides = {}) {
     redisSub: redisSubClient,
     maxConnectionsPerTenant: config.maxSseConnectionsPerTenant || 10,
   });
+  const loginThrottle = new LoginAttemptThrottle({ redisClient });
   await eventBroker.start();
 
   async function close() {
@@ -217,6 +219,7 @@ export async function createRuntimeStores(config, overrides = {}) {
     checkpointStore,
     checkpointSigner,
     accountFlowStore,
+    loginThrottle,
     emailSender,
     eventBroker,
     secretBox,

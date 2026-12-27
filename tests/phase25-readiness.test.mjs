@@ -154,8 +154,8 @@ test('email verification, password reset, lockout, session revocation, and conso
   const oldSessionCheck = await app.inject({ method: 'GET', url: '/api/auth/me', headers: { cookie: aliceCookie } });
   assert.equal(oldSessionCheck.statusCode, 401);
 
-  // Account lockout after 5 consecutive failures -> HTTP 423 even with correct password
-  for (let i = 0; i < 4; i += 1) {
+  // Progressive backoff + lockout triggers HTTP 423 even with correct password
+  for (let i = 0; i < 3; i += 1) {
     const f = await app.inject({ method: 'POST', url: '/api/auth/login', payload: { email: 'alice@nexora.example', password: 'wrong-password-12345' } });
     assert.equal(f.statusCode, 401);
   }

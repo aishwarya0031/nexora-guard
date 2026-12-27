@@ -9,6 +9,7 @@ import { McpUpstreamManager } from './mcp-client.mjs';
 import { PolicySyncCoordinator } from './policy-sync.mjs';
 import { WebhookDeliveryWorker, buildApprovalWebhookPayload } from './webhooks.mjs';
 import { AuditCheckpointWorker } from './audit-checkpoints.mjs';
+import { createCompositeScanner, createExternalClassifierScanner, createRegexScanner } from './scanners/index.mjs';
 import { createFastifyApp } from './http/app.mjs';
 import { createMetricsRegistry } from './http/metrics.mjs';
 import { decodeRouteParam } from './http/auth-helpers.mjs';
@@ -171,12 +172,25 @@ async function startServer() {
     }
   };
 
+  const contentScanner = config.classifierUrl
+    ? createCompositeScanner([
+        createRegexScanner(),
+        createExternalClassifierScanner({
+          url: config.classifierUrl,
+          timeoutMs: config.classifierTimeoutMs,
+          failMode: config.classifierFailMode === 'open' ? 'open' : 'closed',
+          apiKey: config.classifierApiKey || undefined,
+        }),
+      ])
+    : null;
+
   const gateway = new SecurityGateway({
     policyEngine,
     rateLimiter: stores.rateLimiter,
     auditStore: stores.auditStore,
     approvalInbox: stores.approvalInbox,
     sessionRecorder: stores.sessionRecorder,
+    contentScanner,
     onApprovalEvent: async ({ tenantId, type, approval }) => {
       const payload = buildApprovalWebhookPayload(approval, config.webhookDashboardUrl);
       await stores.webhookStore.enqueueEvent(tenantId, type, payload, {
@@ -256,6 +270,7 @@ async function startServer() {
     checkpointStore: stores.checkpointStore,
     checkpointSigner: stores.checkpointSigner,
     accountFlowStore: stores.accountFlowStore,
+    loginThrottle: stores.loginThrottle,
     emailSender: stores.emailSender,
     eventBroker: stores.eventBroker,
     policySync,

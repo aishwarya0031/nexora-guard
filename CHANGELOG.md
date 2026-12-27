@@ -2,7 +2,16 @@
 
 All notable changes to **NEXORA GUARD** are documented in this file.
 
-## [Unreleased] — Phase 2.5 Readiness (`phase2.5/readiness`)
+## [Unreleased] — Phase 2.5b Hardening (`phase2.5b/hardening`)
+
+### Added
+- **External Unseen Eval (`microsoft/BIPIA`, MIT):** Added `evals/download-bipia.mjs`, `evals/run-eval-external.mjs`, and [docs/EVALS.md](./docs/EVALS.md). Measured **`0/75` recall (`0.0%`)** and **`0/150` FPR (`0.0%`)** on commit `a004b69ec0dd446e0afd461d98cb5e96e120a5d0`. Removed wording implying regex heuristics protect against indirect prompt injection in general.
+- **Pluggable Content Scanners (`apps/gateway/src/scanners/`):** Default regex scanner + optional external HTTP classifier adapter with timeout and configurable `failMode: 'closed' | 'open'`, plus `createCompositeScanner()`.
+- **Async Scrypt & Hash Upgrade (`tenancy.mjs`):** Added `hashPasswordAsync()` / `verifyPasswordAsync()` (`scrypt2:16384:8:1:...`), backward-compatible verification of legacy `scrypt:` hashes with transparent upgrade on successful login, and event-loop responsiveness test.
+- **Per-`(account, IP)` Progressive Backoff (`login-throttle.mjs`):** Prevents attackers from locking out victims from other IPs (failure 1–2: immediate retry; 3: `2s` + owner security email; 4: `8s`; 5+: `15m` lock).
+- **`TRUST_PROXY` Config & Docs:** Added `TRUST_PROXY` env var (default `false`), documented reverse-proxy warning in `DEPLOYMENT_GUIDE.md`, and verified `X-Forwarded-For` handling in tests.
+
+## [Phase 2.5 Readiness] — Merged in PR #5 (`b501b7b`)
 
 ### Added
 - **Honest Eval Split & CI Lock:** Split `evals/attacks-v2.json` 50/50 (stratified) into `evals/attacks-v2-tune.json` (`152`/`150`) and `evals/attacks-v2-heldout.json` (`148`/`150`) with SHA-256 lock (`evals/heldout-lock.json`), CI guard (`evals/check-heldout-integrity.mjs --strict-rules`), `evals/DATASETS.md`, and opt-in `evals/download-public-datasets.mjs` (gitignored `evals/external/`). Updated docs to remove claims treating tuned `100%` scores as unbiased accuracy.

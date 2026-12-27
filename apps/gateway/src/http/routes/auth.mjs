@@ -1,5 +1,6 @@
 import { z } from 'zod';
-import { verifyPassword } from '../../tenancy.mjs';
+import { hashPasswordAsync, needsPasswordRehash, verifyPasswordAsync } from '../../tenancy.mjs';
+import { LoginAttemptThrottle } from '../../login-throttle.mjs';
 import {
   EMAIL_VERIFY_TTL_MS,
   INVITATION_TTL_MS,
@@ -66,13 +67,16 @@ const acceptInviteSchema = z.object({
  * @param {object} ctx
  */
 export async function registerAuthRoutes(app, ctx) {
-  const { config, authenticator, tenantStore, accountFlowStore, emailSender, rateLimiter } = ctx;
+  const { config, authenticator, tenantStore, accountFlowStore, emailSender, rateLimiter, loginThrottle } = ctx;
   const authLimiter = rateLimiter || new InMemoryRateLimiter();
+  const throttle = loginThrottle || new LoginAttemptThrottle();
   const secureCookie = Boolean(config.isProduction);
   const appBaseUrl = String(config.appBaseUrl || 'http://localhost:3000').replace(/\/$/, '');
 
+  const clientIp = (req) => String(req.ip || req.socket?.remoteAddress || 'unknown');
+
   const checkAuthRate = async (req, reply, bucket, maxRequests = 20) => {
-    const ip = String(req.ip || req.socket?.remoteAddress || 'unknown');
+    const ip = clientIp(req);
     const res = await authLimiter.check(`auth:${bucket}:${ip}`, { maxRequests, windowSeconds: 60 });
     if (!res.allowed) {
       reply.code(429).send({ error: 'Too many authentication attempts. Please try again later.' });
@@ -93,6 +97,9 @@ export async function registerAuthRoutes(app, ctx) {
     const { email, name, password, orgName, orgSlug } = parsed.data;
     validatePasswordPolicy(password);
     const user = await tenantStore.createUser({ email, name, password });
+    if (typeof tenantStore.updateUserPasswordHash === 'function') {
+      await tenantStore.updateUserPasswordHash(user.id, await hashPasswordAsync(password));
+    }
     const tenant = await tenantStore.createTenant({ slug: orgSlug, name: orgName, plan: 'free' });
     await tenantStore.addMember(tenant.id, user.id, 'owner');
     const { rawToken, csrfToken, session } = await tenantStore.createSession(
@@ -134,24 +141,48 @@ export async function registerAuthRoutes(app, ctx) {
     if (!parsed.success) {
       return reply.code(400).send({ error: 'Email and password are required' });
     }
+    const ip = clientIp(req);
     const user = await tenantStore.getUserByEmail(parsed.data.email);
     if (!user || user.status !== 'active') {
       return reply.code(401).send({ error: 'Invalid email or password' });
     }
-    if (accountFlowStore && (await accountFlowStore.isUserLocked(user.id))) {
-      return reply.code(423).send({ error: 'Account temporarily locked due to repeated failed login attempts' });
+
+    // Per-(account, IP) progressive backoff & temporary lockout:
+    // prevents an attacker from locking out the legitimate user from another IP.
+    const check = await throttle.check(user.id, ip);
+    if (check.blocked) {
+      reply.header('Retry-After', String(Math.max(1, Math.ceil(check.retryAfterMs / 1000))));
+      return reply.code(423).send({
+        error: check.locked
+          ? 'Too many failed attempts from this IP. Please try again later.'
+          : 'Too many recent failed attempts from this IP. Please wait before retrying.',
+      });
     }
-    if (!verifyPassword(parsed.data.password, user.passwordHash)) {
-      if (accountFlowStore) {
-        const lockState = await accountFlowStore.recordFailedLogin(user.id);
-        if (lockState.lockedUntil) {
-          return reply.code(423).send({ error: 'Account temporarily locked due to repeated failed login attempts' });
-        }
+
+    const ok = await verifyPasswordAsync(parsed.data.password, user.passwordHash);
+    if (!ok) {
+      const fail = await throttle.recordFailure(user.id, ip);
+      if (fail.shouldNotify && emailSender) {
+        Promise.resolve(
+          emailSender.send({
+            to: user.email,
+            subject: 'Security notice: repeated failed sign-in attempts',
+            template: 'suspicious_login_attempts',
+            text: `We noticed ${fail.failures} failed sign-in attempts on your NEXORA GUARD account. If this was not you, consider resetting your password from the sign-in page.`,
+          })
+        ).catch(() => {});
+      }
+      if (fail.locked) {
+        reply.header('Retry-After', String(Math.max(1, Math.ceil(fail.backoffMs / 1000))));
+        return reply.code(423).send({ error: 'Too many failed attempts from this IP. Please try again later.' });
       }
       return reply.code(401).send({ error: 'Invalid email or password' });
     }
-    if (accountFlowStore) {
-      await accountFlowStore.clearLoginFailures(user.id);
+
+    await throttle.clear(user.id, ip);
+    if (needsPasswordRehash(user.passwordHash) && typeof tenantStore.updateUserPasswordHash === 'function') {
+      const upgraded = await hashPasswordAsync(parsed.data.password);
+      await tenantStore.updateUserPasswordHash(user.id, upgraded);
     }
     const memberships = await tenantStore.listTenantsForUser(user.id);
     if (memberships.length === 0) {
