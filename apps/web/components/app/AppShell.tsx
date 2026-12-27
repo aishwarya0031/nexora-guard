@@ -90,7 +90,8 @@ function ShellInner({ children }: { children: React.ReactNode }) {
         method: 'POST',
         body: JSON.stringify({ tenantId }),
       });
-      await queryClient.invalidateQueries();
+      // Remove cached tenant-scoped data immediately so stale IDs never fire cross-tenant 404s.
+      queryClient.removeQueries();
       pushToast('Organization switched', 'allow');
       router.refresh();
     } catch (err) {
@@ -152,7 +153,7 @@ function ShellInner({ children }: { children: React.ReactNode }) {
               </span>
               {item.badge && pendingCount > 0 && (
                 <span
-                  aria-label={`${pendingCount} pending approvals`}
+                  aria-label={`${pendingCount} pending ${pendingCount === 1 ? 'approval' : 'approvals'}`}
                   className="rounded-full border border-review/40 bg-review/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-review"
                 >
                   {pendingCount}

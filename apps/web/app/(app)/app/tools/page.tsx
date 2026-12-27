@@ -194,14 +194,21 @@ export default function ToolsPage() {
                   <tr key={`${p.serverId}:${p.toolName}`}>
                     <td className="px-3 py-2 font-mono">{p.serverId}.{p.toolName}</td>
                     <td className="px-3 py-2">
-                      <Badge tone={p.status === 'approved' || p.status === 'pinned' ? 'allow' : 'review'}>
+                      <Badge tone={p.status === 'pinned' || p.status === 'approved' ? 'allow' : p.status === 'blocked' ? 'block' : 'review'}>
                         {p.status}
                       </Badge>
                     </td>
-                    <td className="px-3 py-2 text-muted max-w-md truncate">{p.description || '—'}</td>
+                    <td className="px-3 py-2 text-muted max-w-md">
+                      <div className="truncate">{p.description || '—'}</div>
+                      {p.status === 'needs_review' && p.pendingDescription && (
+                        <div className="mt-1 rounded border border-review/40 bg-review/10 px-2 py-1 text-[11px] text-review">
+                          Pending change: {p.pendingDescription}
+                        </div>
+                      )}
+                    </td>
                     {isAdmin && (
                       <td className="px-3 py-2 text-right">
-                        {p.status !== 'approved' && (
+                        {(p.status === 'needs_review' || p.status === 'blocked') && (
                           <Button
                             size="sm"
                             variant="primary"

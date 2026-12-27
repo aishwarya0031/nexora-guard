@@ -110,7 +110,10 @@ export function loadConfig(env = process.env) {
     adminCredentials,
     agentCredentials,
     allowInsecureDevAuth: env.ALLOW_INSECURE_DEV_AUTH === 'true',
-    allowSelfSignup: env.ALLOW_SELF_SIGNUP === 'true' || !isProduction,
+    allowSelfSignup:
+      env.ALLOW_SELF_SIGNUP !== undefined && String(env.ALLOW_SELF_SIGNUP).trim() !== ''
+        ? String(env.ALLOW_SELF_SIGNUP).trim().toLowerCase() === 'true'
+        : !isProduction,
     sessionTtlMs: Number(env.SESSION_TTL_MS || 7 * 24 * 60 * 60 * 1000),
     requirePersistence: env.REQUIRE_PERSISTENCE === 'true' || isProduction,
     allowedOrigins: (env.ALLOWED_ORIGINS || 'http://localhost:3000,http://localhost:5173,http://127.0.0.1:5173')

@@ -165,10 +165,23 @@ export class PolicyEngine {
     const agentId = typeof request.agentId === 'string' ? request.agentId.trim() : '';
     const tenantId = typeof request.tenantId === 'string' && request.tenantId.trim() ? request.tenantId.trim() : '';
 
-    const allRules = [...this.policy.rules, ...this.dynamicRules].filter((candidate) => {
-      if (!candidate.tenantId) return true;
-      return !tenantId ? candidate.tenantId === '00000000-0000-0000-0000-000000000001' : candidate.tenantId === tenantId;
+    const DEFAULT_TENANT_ID = '00000000-0000-0000-0000-000000000001';
+    const isDefaultTenant = !tenantId || tenantId === DEFAULT_TENANT_ID;
+
+    // Static global `allow` rules apply ONLY to the single-tenant default workspace
+    // (backward compatibility for v1.0.0/unit tests). Non-default tenants strictly
+    // default to `deny` until explicit tenant-scoped rules are created, while static
+    // `deny` / `require_approval` safety floors still protect every tenant.
+    const staticRules = this.policy.rules.filter(
+      (candidate) => isDefaultTenant || candidate.action !== 'allow'
+    );
+    const dynamicTenantRules = this.dynamicRules.filter((candidate) => {
+      if (!candidate.tenantId) return isDefaultTenant;
+      return isDefaultTenant
+        ? candidate.tenantId === DEFAULT_TENANT_ID
+        : candidate.tenantId === tenantId;
     });
+    const allRules = [...staticRules, ...dynamicTenantRules];
     const toolMatches = (candidate) =>
       matchesPattern(candidate.server, serverId) &&
       matchesPattern(candidate.tool, toolName);

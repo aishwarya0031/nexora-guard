@@ -163,10 +163,10 @@ async function startServer() {
 
   // Instrument audit append latency without mutating audit.mjs hashing/chain logic.
   const origAppend = stores.auditStore.append.bind(stores.auditStore);
-  stores.auditStore.append = async (entry) => {
+  stores.auditStore.append = async (entry, options) => {
     const t0 = performance.now();
     try {
-      return await origAppend(entry);
+      return await origAppend(entry, options);
     } finally {
       metrics.auditAppendSeconds.observe((performance.now() - t0) / 1000);
     }

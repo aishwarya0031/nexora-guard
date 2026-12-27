@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Copy, KeyRound, Plus, Power, ShieldOff } from 'lucide-react';
 import { api, ApiError } from '@/lib/api';
@@ -20,6 +20,19 @@ export default function AgentsPage() {
   const [displayName, setDisplayName] = useState('');
   const [description, setDescription] = useState('');
   const [revealedToken, setRevealedToken] = useState<{ agentId: string; token: string; warning: string } | null>(null);
+  const [confirmAction, setConfirmAction] = useState<{
+    agentId: string;
+    kind: 'disable' | 'revoke';
+  } | null>(null);
+
+  useEffect(() => {
+    if (!confirmAction) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setConfirmAction(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [confirmAction]);
 
   const { data, isLoading, error } = useQuery({
     queryKey: ['agents'],
@@ -275,12 +288,13 @@ export default function AgentsPage() {
                                 size="sm"
                                 variant="secondary"
                                 title={a.status === 'active' ? 'Disable agent' : 'Enable agent'}
-                                onClick={() =>
-                                  statusMutation.mutate({
-                                    id: a.agentId,
-                                    status: a.status === 'active' ? 'disabled' : 'active',
-                                  })
-                                }
+                                onClick={() => {
+                                  if (a.status === 'active') {
+                                    setConfirmAction({ agentId: a.agentId, kind: 'disable' });
+                                  } else {
+                                    statusMutation.mutate({ id: a.agentId, status: 'active' });
+                                  }
+                                }}
                               >
                                 <Power className="h-3.5 w-3.5" />
                                 {a.status === 'active' ? 'Disable' : 'Enable'}
@@ -296,7 +310,7 @@ export default function AgentsPage() {
                                 size="sm"
                                 variant="danger"
                                 disabled={!a.hasToken}
-                                onClick={() => revokeMutation.mutate(a.agentId)}
+                                onClick={() => setConfirmAction({ agentId: a.agentId, kind: 'revoke' })}
                               >
                                 <ShieldOff className="h-3.5 w-3.5" /> Revoke
                               </Button>
@@ -311,6 +325,52 @@ export default function AgentsPage() {
             </table>
           </div>
         </Card>
+      )}
+
+      {confirmAction && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 px-4"
+          onClick={() => setConfirmAction(null)}
+        >
+          <div
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="confirm-agent-title"
+            className="w-full max-w-md rounded-lg border border-block/40 bg-panel p-5 space-y-4 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h2 id="confirm-agent-title" className="text-base font-semibold text-ink">
+              {confirmAction.kind === 'revoke'
+                ? `Revoke credential for ${confirmAction.agentId}?`
+                : `Disable agent ${confirmAction.agentId}?`}
+            </h2>
+            <p className="text-sm text-muted">
+              {confirmAction.kind === 'revoke'
+                ? 'This immediately invalidates the active API key. Running agents will receive HTTP 401 until you rotate a new key.'
+                : 'This immediately blocks all tool calls from this agent until an admin re-enables it.'}
+            </p>
+            <div className="flex justify-end gap-2">
+              <Button variant="secondary" size="sm" onClick={() => setConfirmAction(null)}>
+                Cancel
+              </Button>
+              <Button
+                variant="danger"
+                size="sm"
+                onClick={() => {
+                  const target = confirmAction;
+                  setConfirmAction(null);
+                  if (target.kind === 'revoke') {
+                    revokeMutation.mutate(target.agentId);
+                  } else {
+                    statusMutation.mutate({ id: target.agentId, status: 'disabled' });
+                  }
+                }}
+              >
+                {confirmAction.kind === 'revoke' ? 'Confirm revoke' : 'Confirm disable'}
+              </Button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

@@ -16,27 +16,36 @@ import {
 import { ArrowRight, CheckCircle2, Clock, ShieldAlert, ShieldCheck } from 'lucide-react';
 import { api } from '@/lib/api';
 import type { ApprovalRecord, AuditEntry, MetricsSnapshot } from '@/lib/types';
-import { cn, decisionTone, formatRelative } from '@/lib/utils';
+import { cn, decisionTone, formatRelative, isAdminAuditDecision, timeRangeToSince } from '@/lib/utils';
 import { Badge, Card, Skeleton } from '@/components/ui/primitives';
 import { useAppSession } from '@/components/app/AppContext';
 
 export default function OverviewPage() {
-  const { liveEvents, streamStatus } = useAppSession();
+  const { session, liveEvents, streamStatus, timeRange } = useAppSession();
+  const activeTenantId = session.activeTenant?.id ?? '';
+  const sinceIso = useMemo(() => timeRangeToSince(timeRange), [timeRange]);
 
   const { data: metrics, isLoading: metricsLoading } = useQuery({
-    queryKey: ['metrics'],
-    queryFn: () => api<MetricsSnapshot>('/api/metrics'),
+    queryKey: ['metrics', activeTenantId, timeRange],
+    queryFn: () => {
+      const qs = sinceIso ? `?since=${encodeURIComponent(sinceIso)}` : '';
+      return api<MetricsSnapshot>(`/api/metrics${qs}`);
+    },
     refetchInterval: 15_000,
   });
 
   const { data: auditData, isLoading: auditLoading } = useQuery({
-    queryKey: ['audit', 100],
-    queryFn: () => api<{ entries: AuditEntry[] }>('/api/audit?limit=100'),
+    queryKey: ['audit', activeTenantId, 100, timeRange],
+    queryFn: () => {
+      const qs = new URLSearchParams({ limit: '100' });
+      if (sinceIso) qs.set('since', sinceIso);
+      return api<{ entries: AuditEntry[] }>(`/api/audit?${qs.toString()}`);
+    },
     refetchInterval: 20_000,
   });
 
   const { data: approvalsData } = useQuery({
-    queryKey: ['approvals', 'pending'],
+    queryKey: ['approvals', activeTenantId, 'pending'],
     queryFn: () => api<{ approvals: ApprovalRecord[] }>('/api/approvals?status=pending'),
   });
 
@@ -60,6 +69,7 @@ export default function OverviewPage() {
     const counts = new Map<string, { total: number; blocked: number; review: number }>();
     for (const e of entries) {
       if (!e.agentId || !e.toolName) continue;
+      if (e.serverId === 'gateway-admin' || isAdminAuditDecision(e.decision)) continue;
       const toolKey = `${e.serverId}.${e.toolName}`;
       agents.add(e.agentId);
       tools.add(toolKey);
@@ -111,9 +121,12 @@ export default function OverviewPage() {
                 <ShieldCheck className="h-4 w-4 text-allow" />
               </div>
               <div className="font-mono text-2xl font-semibold">{metrics?.totalCalls ?? 0}</div>
-              <div className="flex gap-3 text-xs text-muted font-mono">
-                <span className="text-allow">allow {metrics?.allowed ?? 0}</span>
+              <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-muted font-mono">
+                <span className="text-allow">allow {(metrics?.allowed ?? 0) + (metrics?.approvedAndExecuted ?? 0)}</span>
                 <span className="text-block">deny {metrics?.denied ?? 0}</span>
+                {(metrics?.blockedGuardrail ?? 0) > 0 && (
+                  <span className="text-block">quarantined {metrics?.blockedGuardrail}</span>
+                )}
               </div>
             </Card>
             <Card className="space-y-2">
@@ -135,7 +148,8 @@ export default function OverviewPage() {
                 {(metrics?.blockedGuardrail ?? 0) + (metrics?.denied ?? 0)}
               </div>
               <div className="text-xs text-muted font-mono">
-                {metrics?.totalRedactions ?? 0} redactions applied
+                {metrics?.totalRedactions ?? 0}{' '}
+                {(metrics?.totalRedactions ?? 0) === 1 ? 'redaction' : 'redactions'} applied
               </div>
             </Card>
             <Card className="space-y-2">
@@ -160,8 +174,10 @@ export default function OverviewPage() {
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
         <Card className="lg:col-span-2 flex flex-col">
           <div className="mb-4 flex items-center justify-between">
-            <h2 className="text-sm font-semibold">Decision breakdown (current process metrics)</h2>
-            <span className="font-mono text-[11px] text-muted">real /api/metrics</span>
+            <h2 className="text-sm font-semibold">Decision breakdown (tenant-scoped)</h2>
+            <span className="font-mono text-[11px] text-muted">
+              /api/metrics · {timeRange}
+            </span>
           </div>
           <div className="h-64 w-full">
             <ResponsiveContainer width="100%" height="100%">

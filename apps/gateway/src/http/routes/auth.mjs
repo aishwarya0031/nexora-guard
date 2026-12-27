@@ -18,6 +18,7 @@ import { InMemoryRateLimiter } from '../../rate-limiter.mjs';
 import { assertValidTenantId } from '../../tenant-db.mjs';
 import {
   SESSION_COOKIE_NAME,
+  buildCsrfCookie,
   buildSessionCookie,
   decodeRouteParam,
   parseCookieHeader,
@@ -133,7 +134,10 @@ export async function registerAuthRoutes(app, ctx) {
       ).catch(() => {});
     }
 
-    reply.header('Set-Cookie', buildSessionCookie(rawToken, { secure: secureCookie }));
+    reply.header('Set-Cookie', [
+      buildSessionCookie(rawToken, { secure: secureCookie }),
+      buildCsrfCookie(csrfToken, { secure: secureCookie }),
+    ]);
     return reply.code(201).send({
       user,
       activeTenant: { ...tenant, role: 'owner' },
@@ -246,7 +250,10 @@ export async function registerAuthRoutes(app, ctx) {
       config.sessionTtlMs
     );
     const { passwordHash: _omit, ...pubUser } = user;
-    reply.header('Set-Cookie', buildSessionCookie(rawToken, { secure: secureCookie }));
+    reply.header('Set-Cookie', [
+      buildSessionCookie(rawToken, { secure: secureCookie }),
+      buildCsrfCookie(csrfToken, { secure: secureCookie }),
+    ]);
     return {
       user: pubUser,
       activeTenant: active,
@@ -262,7 +269,10 @@ export async function registerAuthRoutes(app, ctx) {
     if (rawToken) {
       await tenantStore.revokeSession(rawToken);
     }
-    reply.header('Set-Cookie', buildSessionCookie('', { secure: secureCookie, maxAgeSeconds: 0 }));
+    reply.header('Set-Cookie', [
+      buildSessionCookie('', { secure: secureCookie, maxAgeSeconds: 0 }),
+      buildCsrfCookie('', { secure: secureCookie, maxAgeSeconds: 0 }),
+    ]);
     return { ok: true };
   });
 
@@ -349,7 +359,10 @@ export async function registerAuthRoutes(app, ctx) {
       return reply.code(400).send({ error: 'Only cookie sessions can be revoked here' });
     }
     const revokedCount = await accountFlowStore.revokeAllSessionsForUser(principal.id);
-    reply.header('Set-Cookie', buildSessionCookie('', { secure: secureCookie, maxAgeSeconds: 0 }));
+    reply.header('Set-Cookie', [
+      buildSessionCookie('', { secure: secureCookie, maxAgeSeconds: 0 }),
+      buildCsrfCookie('', { secure: secureCookie, maxAgeSeconds: 0 }),
+    ]);
     return { revokedCount };
   });
 

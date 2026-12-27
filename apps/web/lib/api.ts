@@ -1,32 +1,39 @@
 const CSRF_HEADER = process.env.NEXT_PUBLIC_CSRF_HEADER ?? 'x-csrf-token';
-const CSRF_STORAGE_KEY = 'ng_csrf_token';
+const CSRF_COOKIE_NAME = 'ng_csrf';
 
 let csrfMemory: string | null = null;
 
+function readCsrfCookie(): string | null {
+  if (typeof document === 'undefined') return null;
+  for (const part of document.cookie.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    if (part.slice(0, idx).trim() === CSRF_COOKIE_NAME) {
+      try {
+        return decodeURIComponent(part.slice(idx + 1).trim()) || null;
+      } catch {
+        return part.slice(idx + 1).trim() || null;
+      }
+    }
+  }
+  return null;
+}
+
 export function setCsrf(token: string | null): void {
   csrfMemory = token;
-  if (typeof window === 'undefined') return;
-  try {
-    if (token) {
-      window.sessionStorage.setItem(CSRF_STORAGE_KEY, token);
-    } else {
-      window.sessionStorage.removeItem(CSRF_STORAGE_KEY);
-    }
-  } catch {
-    // Ignore storage restriction errors (in-memory value remains active).
+  if (!token && typeof document !== 'undefined') {
+    document.cookie = `${CSRF_COOKIE_NAME}=; Path=/; Max-Age=0; SameSite=Lax`;
   }
 }
 
 export function getCsrf(): string | null {
   if (csrfMemory) return csrfMemory;
-  if (typeof window === 'undefined') return null;
-  try {
-    const val = window.sessionStorage.getItem(CSRF_STORAGE_KEY);
-    if (val) csrfMemory = val;
-    return val;
-  } catch {
-    return null;
+  const fromCookie = readCsrfCookie();
+  if (fromCookie) {
+    csrfMemory = fromCookie;
+    return fromCookie;
   }
+  return null;
 }
 
 export class ApiError extends Error {
@@ -66,10 +73,14 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
     window.location.assign('/login');
   }
   if (!res.ok) {
-    const msg =
+    const rawMsg =
       body && typeof body === 'object' && 'error' in body
         ? String((body as { error?: unknown }).error ?? res.statusText)
         : res.statusText;
+    const msg =
+      res.status === 403 && /csrf/i.test(rawMsg)
+        ? 'Session CSRF token missing in this browser tab. Please sign out and sign in again to continue making changes.'
+        : rawMsg;
     throw new ApiError(res.status, msg, body);
   }
   return body as T;

@@ -204,6 +204,10 @@ BEGIN
     REVOKE ALL ON FUNCTION has_any_registered_agents() FROM PUBLIC;
     GRANT EXECUTE ON FUNCTION has_any_registered_agents() TO "${APP_USER}";
   END IF;
+  IF EXISTS (SELECT 1 FROM pg_proc WHERE proname = 'list_tenants_for_user') THEN
+    REVOKE ALL ON FUNCTION list_tenants_for_user(UUID) FROM PUBLIC;
+    GRANT EXECUTE ON FUNCTION list_tenants_for_user(UUID) TO "${APP_USER}";
+  END IF;
   IF EXISTS (SELECT 1 FROM pg_proc WHERE proname = 'is_agent_registered_in_tenant') THEN
     REVOKE ALL ON FUNCTION is_agent_registered_in_tenant(UUID, TEXT) FROM PUBLIC;
     GRANT EXECUTE ON FUNCTION is_agent_registered_in_tenant(UUID, TEXT) TO "${APP_USER}";

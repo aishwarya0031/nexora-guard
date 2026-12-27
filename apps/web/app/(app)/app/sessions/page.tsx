@@ -1,43 +1,56 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { ChevronLeft, ChevronRight, PlayCircle } from 'lucide-react';
 import { api, ApiError } from '@/lib/api';
 import type { ReplayResult, SessionEvent, SessionSummary } from '@/lib/types';
-import { cn, decisionTone, formatRelative } from '@/lib/utils';
+import { cn, decisionTone, formatRelative, timeRangeToSince } from '@/lib/utils';
 import { Badge, Button, Card, Input, Skeleton } from '@/components/ui/primitives';
 import { useToast } from '@/components/Providers';
 import { useAppSession } from '@/components/app/AppContext';
 
 export default function SessionsPage() {
   const { pushToast } = useToast();
-  const { session } = useAppSession();
+  const { session, timeRange } = useAppSession();
   const isAdmin = ['owner', 'admin'].includes(session.user.role);
+  const sinceIso = useMemo(() => timeRangeToSince(timeRange), [timeRange]);
 
   const [query, setQuery] = useState('');
   const [offset, setOffset] = useState(0);
   const limit = 20;
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [replayResult, setReplayResult] = useState<ReplayResult | null>(null);
+  const activeTenantId = session.activeTenant?.id ?? '';
+
+  useEffect(() => {
+    setSelectedId(null);
+    setReplayResult(null);
+    setOffset(0);
+  }, [activeTenantId]);
 
   const { data: listData, isLoading } = useQuery({
-    queryKey: ['sessions', query, offset],
+    queryKey: ['sessions', activeTenantId, query, offset, timeRange],
     queryFn: () => {
       const qs = new URLSearchParams({ limit: String(limit), offset: String(offset) });
       if (query.trim()) qs.set('q', query.trim());
+      if (sinceIso) qs.set('since', sinceIso);
       return api<{ sessions: SessionSummary[]; total: number; hasMore: boolean }>(
         `/api/sessions?${qs.toString()}`
       );
     },
   });
 
-  const sessions = listData?.sessions ?? [];
-  const activeSessionId = selectedId ?? sessions[0]?.sessionId ?? null;
+  const sessions = useMemo(() => listData?.sessions ?? [], [listData?.sessions]);
+  // Ensure activeSessionId ALWAYS belongs to the currently loaded tenant's sessions list.
+  const activeSessionId = useMemo(() => {
+    if (selectedId && sessions.some((s) => s.sessionId === selectedId)) return selectedId;
+    return sessions[0]?.sessionId ?? null;
+  }, [selectedId, sessions]);
 
   const { data: detailData, isLoading: detailLoading } = useQuery({
-    queryKey: ['session-detail', activeSessionId],
-    enabled: Boolean(activeSessionId),
+    queryKey: ['session-detail', activeTenantId, activeSessionId],
+    enabled: Boolean(activeTenantId && activeSessionId),
     queryFn: () =>
       api<{
         sessionId: string;
@@ -128,10 +141,10 @@ export default function SessionsPage() {
                 {offset + 1}–{Math.min(offset + sessions.length, listData?.total ?? offset + sessions.length)} / {listData?.total ?? sessions.length}
               </span>
               <div className="flex gap-1">
-                <Button size="sm" variant="ghost" disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - limit))}>
+                <Button size="sm" variant="ghost" aria-label="Previous page" disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - limit))}>
                   <ChevronLeft className="h-3.5 w-3.5" />
                 </Button>
-                <Button size="sm" variant="ghost" disabled={!listData?.hasMore} onClick={() => setOffset(offset + limit)}>
+                <Button size="sm" variant="ghost" aria-label="Next page" disabled={!listData?.hasMore} onClick={() => setOffset(offset + limit)}>
                   <ChevronRight className="h-3.5 w-3.5" />
                 </Button>
               </div>

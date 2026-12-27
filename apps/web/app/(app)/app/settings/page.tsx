@@ -30,13 +30,17 @@ export default function SettingsPage() {
   });
 
   const { data: hooksData } = useQuery({
-    queryKey: ['webhooks'],
+    queryKey: ['webhooks', tenantId],
+    enabled: Boolean(tenantId),
     queryFn: () => api<{ endpoints: WebhookEndpoint[] }>('/api/webhooks'),
   });
 
   const { data: deliveriesData } = useQuery({
-    queryKey: ['webhook-deliveries'],
+    queryKey: ['webhook-deliveries', tenantId],
+    enabled: Boolean(tenantId),
     queryFn: () => api<{ deliveries: WebhookDelivery[] }>('/api/webhooks/deliveries'),
+    refetchInterval: 5_000,
+    refetchOnMount: 'always',
   });
 
   const { data: userSessionsData } = useQuery({
@@ -64,7 +68,7 @@ export default function SettingsPage() {
         body: JSON.stringify({
           name: hookName.trim(),
           url: hookUrl.trim(),
-          events: ['approval.created', 'approval.resolved'],
+          events: ['approval.pending', 'approval.approved', 'approval.rejected'],
         }),
       }),
     onSuccess: (res) => {
@@ -255,29 +259,41 @@ export default function SettingsPage() {
                 <tr>
                   <th className="py-2 text-left font-medium">Event</th>
                   <th className="py-2 text-left font-medium">Status</th>
+                  <th className="py-2 text-left font-medium">HTTP</th>
                   <th className="py-2 text-left font-medium">Attempts</th>
                   <th className="py-2 text-left font-medium">When</th>
                   {isAdmin && <th className="py-2 text-right font-medium">Retry</th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-line/60">
-                {deliveriesData!.deliveries.slice(0, 15).map((d) => (
-                  <tr key={d.id}>
-                    <td className="py-2 font-mono">{d.event}</td>
-                    <td className="py-2"><Badge tone={d.status === 'delivered' ? 'allow' : d.status === 'failed' ? 'block' : 'review'}>{d.status}</Badge></td>
-                    <td className="py-2 font-mono text-muted">{d.attempts}</td>
-                    <td className="py-2 font-mono text-muted">{formatRelative(d.createdAt)}</td>
-                    {isAdmin && (
-                      <td className="py-2 text-right">
-                        {d.status === 'failed' && (
-                          <Button size="sm" variant="secondary" onClick={() => retryDelivery.mutate(d.id)}>
-                            <RotateCw className="h-3.5 w-3.5" />
-                          </Button>
-                        )}
+                {deliveriesData!.deliveries.slice(0, 15).map((d) => {
+                  const evtName = d.eventType ?? d.event_type ?? d.event ?? '—';
+                  const createdTs = d.createdAt ?? d.created_at;
+                  const statusCode = d.lastStatusCode ?? d.last_status_code;
+                  const canRetry = d.status === 'dead_letter' || d.status === 'retrying' || d.status === 'failed';
+                  return (
+                    <tr key={d.id}>
+                      <td className="py-2 font-mono text-ink">{evtName}</td>
+                      <td className="py-2">
+                        <Badge tone={d.status === 'delivered' ? 'allow' : d.status === 'dead_letter' || d.status === 'failed' ? 'block' : 'review'}>
+                          {d.status}
+                        </Badge>
                       </td>
-                    )}
-                  </tr>
-                ))}
+                      <td className="py-2 font-mono text-muted">{statusCode ?? '—'}</td>
+                      <td className="py-2 font-mono text-muted">{d.attempts}</td>
+                      <td className="py-2 font-mono text-muted">{formatRelative(createdTs)}</td>
+                      {isAdmin && (
+                        <td className="py-2 text-right">
+                          {canRetry && (
+                            <Button size="sm" variant="secondary" aria-label={`Retry delivery ${evtName}`} onClick={() => retryDelivery.mutate(d.id)}>
+                              <RotateCw className="h-3.5 w-3.5" />
+                            </Button>
+                          )}
+                        </td>
+                      )}
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
