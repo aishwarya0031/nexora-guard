@@ -20,7 +20,8 @@
 | J — Final Polish & GitHub Release | **DONE** | Merged into `main`, pushed to GitHub (`origin/main`), and tagged `v1.0.0` |
 | K — Professional 8–10 Min Product Demo | **DONE** | `DEMO_GUIDE.md`, `scripts/demo-full-product.mjs` (isolated + `--live`), `scripts/demo-reset.mjs`; verified on live Docker |
 | Phase 0 — Foundations (PR #1) | **DONE (merged `7a8fe38`)** | Fastify HTTP, `node-pg-migrate` (`001`–`004`), `ngk_live_*` HMAC keys, O(1) `session_events`, streaming audit verify, Redis policy sync, Prometheus `/metrics`, `docs/PERFORMANCE.md` |
-| Phase 1 — Multi-Tenant SaaS Core | **DONE (branch `phase1/multi-tenant-core`)** | Reversible `005_multi_tenant_core.js`, `FORCE RLS` on 12 tables, `withTenant()`, `tenants`/`workspaces`/`users`/`memberships`/`user_sessions`, cookie+CSRF auth, RBAC matrix, tenant MCP registry, per-tenant `audit_chain_heads`, Redis `TIME` Lua; `64/64` unit + `15/15` live PG16/Redis7 tests |
+| Phase 1 — Multi-Tenant SaaS Core (PR #2) | **DONE (merged `9795c33`)** | Reversible `005_multi_tenant_core.js`, `FORCE RLS` on 12 tables, `withTenant()`, `tenants`/`workspaces`/`users`/`memberships`/`user_sessions`, cookie+CSRF auth, RBAC matrix, tenant MCP registry, per-tenant `audit_chain_heads`, Redis `TIME` Lua; `64/64` unit + `15/15` live PG16/Redis7 tests |
+| Phase 2 — MCP-Native Product | **DONE (branch `phase2/mcp-native-product`)** | **Resolved Zod `GHSA-mrhx-c7xc-m3w5` (`zod@4.6.7`, `0` vulns, blocking CI audit)**; remote `/mcp` Streamable HTTP, `/v1/tool-calls`, `AES-256-GCM` secrets, DNS SSRF guard, `tool_pins` rug-pull defense, HMAC webhooks+DLQ, circuit breaker, policy templates/simulator + UI tab, JS/Python SDKs, `006_phase2_mcp_native.js`, 300+300 eval suite; `70/70` unit + `16/16` live PG16/Redis7 tests |
 
 ## Git Branches & Key Commits
 

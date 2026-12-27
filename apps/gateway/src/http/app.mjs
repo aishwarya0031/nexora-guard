@@ -8,6 +8,10 @@ import { SessionOwnershipError } from '../replay.mjs';
 import { InMemoryAgentRegistry, RegistryError } from '../agents.mjs';
 import { InMemoryPolicyStore } from '../policy-store.mjs';
 import { InMemoryTenantStore, TenancyError } from '../tenancy.mjs';
+import { InMemoryToolPinStore } from '../tool-pins.mjs';
+import { InMemoryWebhookStore } from '../webhooks.mjs';
+import { SsrfBlockedError } from '../ssrf.mjs';
+import { SecretsError } from '../secrets.mjs';
 import { HttpError } from './auth-helpers.mjs';
 import { createLogger } from './logger.mjs';
 import { createMetricsRegistry } from './metrics.mjs';
@@ -15,6 +19,8 @@ import { registerHealthRoutes } from './routes/health.mjs';
 import { registerAuthRoutes } from './routes/auth.mjs';
 import { registerTenantRoutes } from './routes/tenants.mjs';
 import { registerMcpRoutes } from './routes/mcp.mjs';
+import { registerRemoteMcpRoutes } from './routes/mcp-remote.mjs';
+import { registerPhase2Routes } from './routes/phase2.mjs';
 import { registerAdminRoutes } from './routes/admin.mjs';
 
 /**
@@ -42,6 +48,8 @@ export function createFastifyApp(deps) {
     agentRegistry = new InMemoryAgentRegistry(),
     policyStore = new InMemoryPolicyStore(),
     tenantStore = new InMemoryTenantStore(),
+    toolPinStore = new InMemoryToolPinStore(),
+    webhookStore = new InMemoryWebhookStore(),
     policySync = null,
     pgPool = null,
     rateLimiter = gateway?.rateLimiter,
@@ -141,7 +149,9 @@ export function createFastifyApp(deps) {
       err instanceof McpUpstreamError ||
       err instanceof SessionOwnershipError ||
       err instanceof RegistryError ||
-      err instanceof TenancyError
+      err instanceof TenancyError ||
+      err instanceof SsrfBlockedError ||
+      err instanceof SecretsError
     ) {
       return reply.code(err.statusCode).send({ error: err.message });
     }
@@ -177,6 +187,8 @@ export function createFastifyApp(deps) {
     agentRegistry,
     policyStore,
     tenantStore,
+    toolPinStore,
+    webhookStore,
     policySync,
     rateLimiter,
     backends,
@@ -187,7 +199,9 @@ export function createFastifyApp(deps) {
     await registerHealthRoutes(instance, ctx);
     await registerAuthRoutes(instance, ctx);
     await registerTenantRoutes(instance, ctx);
+    await registerPhase2Routes(instance, ctx);
     await registerMcpRoutes(instance, ctx);
+    await registerRemoteMcpRoutes(instance, ctx);
     instance.register(async (adminScope) => {
       await registerAdminRoutes(adminScope, ctx);
     });

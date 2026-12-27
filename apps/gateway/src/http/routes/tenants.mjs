@@ -13,7 +13,7 @@ const updateTenantSchema = z.object({
   name: z.string().trim().min(1).max(120).optional(),
   plan: z.enum(['free', 'team', 'enterprise']).optional(),
   status: z.enum(['active', 'suspended']).optional(),
-  settings: z.record(z.unknown()).optional(),
+  settings: z.record(z.string(), z.unknown()).optional(),
 });
 
 const createWorkspaceSchema = z.object({
@@ -39,13 +39,13 @@ const createUpstreamSchema = z.object({
   command: z.string().trim().max(255).optional(),
   args: z.array(z.string().max(500)).max(32).optional(),
   url: z.string().url().max(2048).optional(),
-  config: z.record(z.unknown()).optional(),
+  config: z.record(z.string(), z.unknown()).optional(),
 });
 
 const updateUpstreamSchema = z.object({
   status: z.enum(['active', 'disabled', 'error']).optional(),
   url: z.string().url().max(2048).optional(),
-  config: z.record(z.unknown()).optional(),
+  config: z.record(z.string(), z.unknown()).optional(),
 });
 
 const upsertToolsSchema = z.object({
@@ -54,7 +54,7 @@ const upsertToolsSchema = z.object({
       z.object({
         toolName: z.string().trim().min(1).max(128),
         description: z.string().max(2000).optional(),
-        inputSchema: z.record(z.unknown()).optional(),
+        inputSchema: z.record(z.string(), z.unknown()).optional(),
       })
     )
     .max(500),

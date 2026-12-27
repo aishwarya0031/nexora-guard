@@ -5,6 +5,9 @@ import { PostgresSessionRecorder, SessionRecorder } from './replay.mjs';
 import { InMemoryAgentRegistry, PostgresAgentRegistry } from './agents.mjs';
 import { InMemoryPolicyStore, PostgresPolicyStore } from './policy-store.mjs';
 import { InMemoryTenantStore, PostgresTenantStore } from './tenancy.mjs';
+import { InMemoryToolPinStore, PostgresToolPinStore } from './tool-pins.mjs';
+import { InMemoryWebhookStore, PostgresWebhookStore } from './webhooks.mjs';
+import { createSecretBox } from './secrets.mjs';
 
 /**
  * Initializes runtime persistence and rate-limiting backends from config.
@@ -36,6 +39,11 @@ export async function createRuntimeStores(config, overrides = {}) {
   let policyStore;
   /** @type {InMemoryTenantStore | PostgresTenantStore} */
   let tenantStore;
+  /** @type {InMemoryToolPinStore | PostgresToolPinStore} */
+  let toolPinStore;
+  /** @type {InMemoryWebhookStore | PostgresWebhookStore} */
+  let webhookStore;
+  const secretBox = createSecretBox(config.credentialsEncryptionKey || '');
 
   let auditBackend = 'in_memory';
   let approvalBackend = 'in_memory';
@@ -74,6 +82,8 @@ export async function createRuntimeStores(config, overrides = {}) {
       agentRegistry = new PostgresAgentRegistry(pgPool, { apiKeyPepper: config.apiKeyPepper || '' });
       policyStore = new PostgresPolicyStore(pgPool);
       tenantStore = new PostgresTenantStore(pgPool);
+      toolPinStore = new PostgresToolPinStore(pgPool);
+      webhookStore = new PostgresWebhookStore(pgPool, secretBox);
       await auditStore.ping();
       auditBackend = 'postgres';
       approvalBackend = 'postgres';
@@ -93,6 +103,8 @@ export async function createRuntimeStores(config, overrides = {}) {
       agentRegistry = new InMemoryAgentRegistry();
       policyStore = new InMemoryPolicyStore();
       tenantStore = new InMemoryTenantStore();
+      toolPinStore = new InMemoryToolPinStore();
+      webhookStore = new InMemoryWebhookStore();
     }
 
     if (config.redisUrl) {
@@ -164,6 +176,9 @@ export async function createRuntimeStores(config, overrides = {}) {
     agentRegistry,
     policyStore,
     tenantStore,
+    toolPinStore,
+    webhookStore,
+    secretBox,
     backends: {
       auditStore: auditBackend,
       approvalInbox: approvalBackend,

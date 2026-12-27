@@ -881,3 +881,50 @@ export class McpUpstreamManager {
     await Promise.allSettled(Array.from(this.clients.values()).map((c) => c.close()));
   }
 }
+
+/**
+ * Lightweight per-upstream circuit breaker (`closed` -> `open` -> `half_open`)
+ * with exponential backoff cooldown to prevent cascading timeouts when an
+ * upstream MCP server degrades.
+ */
+export class UpstreamCircuitBreaker {
+  /** @param {{ failureThreshold?: number; baseCooldownMs?: number; maxCooldownMs?: number }} [opts] */
+  constructor({ failureThreshold = 3, baseCooldownMs = 5_000, maxCooldownMs = 60_000 } = {}) {
+    this.failureThreshold = failureThreshold;
+    this.baseCooldownMs = baseCooldownMs;
+    this.maxCooldownMs = maxCooldownMs;
+    /** @type {'closed' | 'open' | 'half_open'} */
+    this.state = 'closed';
+    this.failures = 0;
+    this.openCount = 0;
+    this.nextAttemptAt = 0;
+  }
+
+  /** @param {number} [nowMs] */
+  canExecute(nowMs = Date.now()) {
+    if (this.state === 'closed') return true;
+    if (this.state === 'open' && nowMs >= this.nextAttemptAt) {
+      this.state = 'half_open';
+      return true;
+    }
+    return this.state === 'half_open';
+  }
+
+  recordSuccess() {
+    this.failures = 0;
+    this.openCount = 0;
+    this.state = 'closed';
+    this.nextAttemptAt = 0;
+  }
+
+  /** @param {number} [nowMs] */
+  recordFailure(nowMs = Date.now()) {
+    this.failures += 1;
+    if (this.state === 'half_open' || this.failures >= this.failureThreshold) {
+      this.state = 'open';
+      this.openCount += 1;
+      const cooldown = Math.min(this.baseCooldownMs * Math.pow(2, this.openCount - 1), this.maxCooldownMs);
+      this.nextAttemptAt = nowMs + cooldown;
+    }
+  }
+}

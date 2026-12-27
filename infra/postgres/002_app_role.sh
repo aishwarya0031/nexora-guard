@@ -154,6 +154,22 @@ BEGIN
     REVOKE ALL ON TABLE upstream_servers FROM PUBLIC, "${APP_USER}";
     GRANT SELECT, INSERT, DELETE ON TABLE upstream_servers TO "${APP_USER}";
     GRANT UPDATE (workspace_id, transport, command, args, url, config, status, updated_at) ON TABLE upstream_servers TO "${APP_USER}";
+    IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'upstream_servers' AND column_name = 'credentials_encrypted') THEN
+      GRANT UPDATE (credentials_encrypted, credentials_iv, credentials_tag, credentials_key_id) ON TABLE upstream_servers TO "${APP_USER}";
+    END IF;
+  END IF;
+  IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'tool_pins') THEN
+    REVOKE ALL ON TABLE tool_pins FROM PUBLIC, "${APP_USER}";
+    GRANT SELECT, INSERT, UPDATE ON TABLE tool_pins TO "${APP_USER}";
+  END IF;
+  IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'webhook_endpoints') THEN
+    REVOKE ALL ON TABLE webhook_endpoints FROM PUBLIC, "${APP_USER}";
+    GRANT SELECT, INSERT, DELETE ON TABLE webhook_endpoints TO "${APP_USER}";
+    GRANT UPDATE (name, url, secret_encrypted, secret_iv, secret_tag, secret_key_id, events, enabled, updated_at) ON TABLE webhook_endpoints TO "${APP_USER}";
+  END IF;
+  IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'webhook_deliveries') THEN
+    REVOKE ALL ON TABLE webhook_deliveries FROM PUBLIC, "${APP_USER}";
+    GRANT SELECT, INSERT, UPDATE ON TABLE webhook_deliveries TO "${APP_USER}";
   END IF;
   IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'upstream_tools') THEN
     REVOKE ALL ON TABLE upstream_tools FROM PUBLIC, "${APP_USER}";

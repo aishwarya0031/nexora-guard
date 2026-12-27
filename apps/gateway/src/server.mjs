@@ -193,6 +193,8 @@ async function startServer() {
     agentRegistry: stores.agentRegistry,
     policyStore: stores.policyStore,
     tenantStore: stores.tenantStore,
+    toolPinStore: stores.toolPinStore,
+    webhookStore: stores.webhookStore,
     policySync,
     pgPool: stores.pgPool,
     rateLimiter: stores.rateLimiter,
