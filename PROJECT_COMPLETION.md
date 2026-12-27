@@ -2,7 +2,7 @@
 
 **Repository:** https://github.com/aishwarya0031/nexora-guard
 **Last Updated:** 2026-12-27
-**Release Target:** `v1.0.0` (local, Docker, CI/CD, and cloud reference templates complete; external cloud provisioning & independent pentest remain external blockers)
+**Release Target:** `v1.0.0` + Phases 0–2 merged (`ba48294`) & live Docker stack upgraded safely (external cloud provisioning, OIDC/SSO, signing/webhook workers, and independent pentest remain pending)
 
 ## Milestone Checklist
 
@@ -21,7 +21,8 @@
 | K — Professional 8–10 Min Product Demo | **DONE** | `DEMO_GUIDE.md`, `scripts/demo-full-product.mjs` (isolated + `--live`), `scripts/demo-reset.mjs`; verified on live Docker |
 | Phase 0 — Foundations (PR #1) | **DONE (merged `7a8fe38`)** | Fastify HTTP, `node-pg-migrate` (`001`–`004`), `ngk_live_*` HMAC keys, O(1) `session_events`, streaming audit verify, Redis policy sync, Prometheus `/metrics`, `docs/PERFORMANCE.md` |
 | Phase 1 — Multi-Tenant SaaS Core (PR #2) | **DONE (merged `9795c33`)** | Reversible `005_multi_tenant_core.js`, `FORCE RLS` on 12 tables, `withTenant()`, `tenants`/`workspaces`/`users`/`memberships`/`user_sessions`, cookie+CSRF auth, RBAC matrix, tenant MCP registry, per-tenant `audit_chain_heads`, Redis `TIME` Lua; `64/64` unit + `15/15` live PG16/Redis7 tests |
-| Phase 2 — MCP-Native Product | **DONE (branch `phase2/mcp-native-product`)** | **Resolved Zod `GHSA-mrhx-c7xc-m3w5` (`zod@4.6.7`, `0` vulns, blocking CI audit)**; remote `/mcp` Streamable HTTP, `/v1/tool-calls`, `AES-256-GCM` secrets, DNS SSRF guard, `tool_pins` rug-pull defense, HMAC webhooks+DLQ, circuit breaker, policy templates/simulator + UI tab, JS/Python SDKs, `006_phase2_mcp_native.js`, 300+300 eval suite; `70/70` unit + `16/16` live PG16/Redis7 tests |
+| Phase 2 — MCP-Native Product (PR #3) | **DONE (merged `ba48294`)** | **Resolved Zod `GHSA-mrhx-c7xc-m3w5` (`zod@4.6.7`, `0` vulns, blocking CI audit)**; remote `/mcp` Streamable HTTP, `/v1/tool-calls`, `AES-256-GCM` secrets, DNS SSRF guard, `tool_pins` rug-pull defense, HMAC webhooks+DLQ, circuit breaker, policy templates/simulator + UI tab, JS/Python SDKs, `006_phase2_mcp_native.js`, 300+300 eval suite; `70/70` unit + `16/16` live PG16/Redis7 tests |
+| Live Docker Stack Upgrade (`v1.0.0` → `ba48294`) | **DONE (verified live)** | Upgraded `agent-gateway_pgdata` (`aegis` DB) in-place with zero data loss: backup `~/.local/share/nexora-guard-backups/aegis-pre-phase2-20261227.dump` (SHA-256 `52bc3c6b4ac68b1ffcaf4a418fa3f98b1a01ea940056d85c5a9aacd46a42371f`), rehearsal clone passed, live migrations `001`–`006` applied + idempotent (`No migrations to run!`), `002_app_role.sh` re-applied, all rows preserved (`agents=3`, `approvals=4`, `audit_logs=108`, `policy_rules=1`, `session_traces=7`, `session_events=23`), 15 tables `FORCE RLS`, `nexora_app` 4/4 destructive SQL blocked (`42501`), audit chain `valid: true`, `/healthz` + `/readyz` + `/api/health` 200, `/metrics` 401 unauth / 200 auth (31 samples), `/mcp` 401 unauth, Redis `PONG` |
 
 ## Git Branches & Key Commits
 
@@ -48,9 +49,17 @@
   - Zero secret/hash leakage across `/api/agents`, `/api/audit`, and `/api/sessions`.
   - Fresh empty disposable `postgres:16-alpine` boot: all 5 tables + `nexora_app` grants created cleanly.
 
+- **Live Docker Stack Upgrade Verification (2026-12-27, `main` @ `ba48294`, existing volume `agent-gateway_pgdata`, DB `aegis`):**
+  - **Backup (outside repo, `chmod 600`):** `~/.local/share/nexora-guard-backups/aegis-pre-phase2-20261227.dump` (`31K`, `pg_restore --list`: `37` TOC entries, SHA-256 `52bc3c6b4ac68b1ffcaf4a418fa3f98b1a01ea940056d85c5a9aacd46a42371f`); prior `.env` saved to `.env.pre-phase2.bak` (`chmod 600`).
+  - **Migrations (`node-pg-migrate`, owner role `aegis`):** `001_initial_schema`, `002_session_events`, `003_agent_api_keys`, `004_audit_verify_and_policy_versions`, `005_multi_tenant_core`, `006_phase2_mcp_native` applied cleanly; second run reported `No migrations to run!`.
+  - **Before → after row counts:** `agents 3→3`, `approvals 4→4`, `audit_logs 108→108`, `policy_rules 1→1`, `session_traces 7→7`, `session_events 23` (backfilled from JSONB), `tenants 1`, `workspaces 1`, `upstream_servers 0`, `tool_pins 0`, `webhook_endpoints 0`, `webhook_deliveries 0`.
+  - **Security checks as `nexora_app` (`rolsuper=f, rolbypassrls=f, rolcreatedb=f, rolcreaterole=f`):** `15` tables with `ENABLE + FORCE ROW LEVEL SECURITY`; `audit_logs` query without `app.tenant_id` returned `0` rows; `DELETE`/`TRUNCATE`/`DROP` on `audit_logs` and `DELETE` on `session_events` all blocked (`42501`); `verifyAuditChainStreaming()` returned `{"valid":true,"count":108,"headHash":"52dcad3b4d9aaace52fcb3f66aaf57b36805f990561259acc5a8dca77b049b50","lastVerifiedSeq":108}`.
+  - **Live endpoints:** `/healthz` `200`, `/readyz` `200` (`postgres: ok`, `redis: ok`), `/api/health` `200` (`7` backends incl. `tenantStore`, `notes` stdio MCP connected with `2` tools), `/metrics` `401` unauth / `200` auth (`31` `ng_*` samples), `/mcp` `401` unauth, dashboard `<title>` `NEXORA GUARD — Security & Reliability Gateway`, Redis `PING` `PONG`.
+  - **Rollback procedure (if ever needed):** Stop `gateway`/`dashboard`, restore `aegis-pre-phase2-20261227.dump` into a fresh database (never overwrite `pgdata` without preserving the current dump first), restore `.env.pre-phase2.bak`, and start the `v1.0.0` images.
+
 ## External Blockers (Not Claimed Complete)
 
 - **AWS / Cloud Infrastructure Provisioning:** BLOCKED — requires target cloud account credentials, DNS, TLS certificates, and explicit budget authorization. All templates are committed under `infra/cloud/`.
 - **Independent Third-Party Penetration Test:** NOT performed — required before high-compliance production rollout.
-- **Enterprise OIDC / SSO & Multi-Tenancy:** Post-`v1.0.0` roadmap item.
-- **Authenticated Browser Clicking with Real Keychain Admin Token:** Intentionally avoided in automated browser subagents for credential safety; authenticated API endpoints were verified directly against live Docker.
+- **Enterprise OIDC / SSO & Billing:** Post-Phase-2 roadmap items (Phases 3–4).
+- **Background Workers & Verified Remote Auth E2E:** Webhook delivery background loop, Ed25519 checkpoint signing worker, and live authenticated browser/admin click-through with Keychain tokens were not executed during this upgrade.
