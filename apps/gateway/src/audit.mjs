@@ -382,6 +382,21 @@ export class PostgresAuditStore {
   }
 
   /**
+   * Returns the stored `entry_hash` for a specific sequence number within a tenant.
+   * Used by Ed25519 checkpoint integrity verification without full-table scans.
+   * @param {number} seq
+   * @param {{ tenantId?: string }} [options]
+   */
+  async getHashAtSeq(seq, options = {}) {
+    const tenantId = assertValidTenantId(options.tenantId || DEFAULT_TENANT_ID);
+    const rows = await withTenant(this.pool, tenantId, async (client) => {
+      const res = await client.query('SELECT entry_hash FROM audit_logs WHERE seq = $1 LIMIT 1', [Number(seq)]);
+      return res.rows;
+    });
+    return rows.length > 0 ? String(rows[0].entry_hash).toLowerCase() : null;
+  }
+
+  /**
    * Keyset-paginated async iterator over `audit_logs` (constant memory).
    * @param {{ afterSeq?: number; batchSize?: number }} [options]
    */

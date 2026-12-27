@@ -10,6 +10,7 @@ import { InMemoryPolicyStore } from '../policy-store.mjs';
 import { InMemoryTenantStore, TenancyError } from '../tenancy.mjs';
 import { InMemoryToolPinStore } from '../tool-pins.mjs';
 import { InMemoryWebhookStore } from '../webhooks.mjs';
+import { InMemoryAuditCheckpointStore, createAuditCheckpointSigner } from '../audit-checkpoints.mjs';
 import { SsrfBlockedError } from '../ssrf.mjs';
 import { SecretsError } from '../secrets.mjs';
 import { HttpError } from './auth-helpers.mjs';
@@ -50,6 +51,12 @@ export function createFastifyApp(deps) {
     tenantStore = new InMemoryTenantStore(),
     toolPinStore = new InMemoryToolPinStore(),
     webhookStore = new InMemoryWebhookStore(),
+    checkpointStore = new InMemoryAuditCheckpointStore(),
+    checkpointSigner = createAuditCheckpointSigner({
+      keyId: config.auditSigningKeyId || 'k1',
+      privateKeyPem: config.auditSigningPrivateKeyPem || '',
+      verifyPublicKeys: config.auditVerifyPublicKeys || {},
+    }),
     policySync = null,
     pgPool = null,
     rateLimiter = gateway?.rateLimiter,
@@ -189,6 +196,8 @@ export function createFastifyApp(deps) {
     tenantStore,
     toolPinStore,
     webhookStore,
+    checkpointStore,
+    checkpointSigner,
     policySync,
     rateLimiter,
     backends,

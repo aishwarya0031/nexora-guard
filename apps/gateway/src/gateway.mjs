@@ -32,6 +32,7 @@ export class SecurityGateway {
    * @param {import('./approvals.mjs').ApprovalInbox | import('./approvals.mjs').PostgresApprovalInbox} [deps.approvalInbox]
    * @param {import('./replay.mjs').SessionRecorder | import('./replay.mjs').PostgresSessionRecorder} [deps.sessionRecorder]
    * @param {(req: import('./types.d.ts').ToolCallRequest, executionTicket?: object) => Promise<unknown>} [deps.defaultUpstreamExecutor]
+   * @param {((event: { tenantId: string; type: string; approval: import('./types.d.ts').ApprovalRequest }) => Promise<void> | void) | null} [deps.onApprovalEvent]
    */
   constructor(deps) {
     this.policyEngine = deps.policyEngine;
@@ -39,6 +40,7 @@ export class SecurityGateway {
     this.auditStore = deps.auditStore || new InMemoryAuditStore();
     this.approvalInbox = deps.approvalInbox || new ApprovalInbox();
     this.sessionRecorder = deps.sessionRecorder || new SessionRecorder();
+    this.onApprovalEvent = deps.onApprovalEvent || null;
     this.defaultUpstreamExecutor =
       deps.defaultUpstreamExecutor ||
       (async (req) => ({ ok: true, simulated: true, tool: `${req.serverId}:${req.toolName}` }));
@@ -239,6 +241,9 @@ export class SecurityGateway {
           },
           { tenantId }
         );
+        if (this.onApprovalEvent) {
+          Promise.resolve(this.onApprovalEvent({ tenantId, type: 'approval.pending', approval })).catch(() => {});
+        }
         return finalize(
           'pending_approval',
           evaluation.riskLevel,

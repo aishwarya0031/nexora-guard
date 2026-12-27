@@ -9,3 +9,7 @@ coverage/
 *.DS_Store
 *.zip
 *.tsbuildinfo
+*.egg-info/
+__pycache__/
+*.pyc
+.venv/

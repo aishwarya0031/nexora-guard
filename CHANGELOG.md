@@ -2,7 +2,15 @@
 
 All notable changes to **NEXORA GUARD** are documented in this file.
 
-## [Unreleased] — Phase 2 MCP-Native Product
+## [Unreleased] — Phase 2 Backend Reliability (`phase2/backend-reliability`)
+
+### Added
+- **Continuous Webhook Delivery Worker (`webhooks.mjs`, `server.mjs`):** Added `PostgresWebhookStore.processDue()` with atomic `FOR UPDATE OF d SKIP LOCKED` row claiming & leases, equal-jitter exponential backoff (`50%`–`100%`), deterministic `Idempotency-Key` / `X-Nexora-Delivery-Id` headers with `ON CONFLICT (id) DO NOTHING`, explicit `AbortController` timeout + graceful `stop()`, sanitized delivery error messages, automatic enqueue on approval creation (`onApprovalEvent`) and resolution, `POST /api/webhooks/deliveries/:id/retry`, and `WebhookDeliveryWorker`.
+- **Ed25519 Audit Checkpoint Signing (`audit-checkpoints.mjs`, `http/routes/phase2.mjs`):** Implemented pure `node:crypto` Ed25519 checkpoint signing and verification with key-rotation keyring (`AUDIT_SIGNING_KEY_ID`, `AUDIT_SIGNING_PRIVATE_KEY_PEM`, `AUDIT_VERIFY_PUBLIC_KEYS_JSON`), `PostgresAuditCheckpointStore` / `InMemoryAuditCheckpointStore`, indexed `PostgresAuditStore.getHashAtSeq()`, continuous `AuditCheckpointWorker`, `GET/POST /api/audit/checkpoints`, `GET /api/audit/checkpoints/public-keys`, `POST /api/audit/checkpoints/verify`, and embedded `latestCheckpoint` in `GET /api/audit/verify`.
+- **Python SDK Live Verification (`packages/sdk-python`):** Lowered `requires-python` to `>=3.9`, hardened `_safe_json()` and timeout/network `NexoraError` mapping in `client.py`, and added `packages/sdk-python/tests/test_sdk.py` (`6/6` passing in a dedicated venv with `httpx`, incl. live Docker `401`/unreachable and live Fastify + stdio `notes` MCP `200`/`202` roundtrip).
+- **Tests:** Added `tests/phase2-reliability.test.mjs` (`7/7` passing; `npm test` now `77/77`) and `tests/integration/phase2-reliability-live.test.mjs` (`2/2` passing against disposable PostgreSQL 16 as `nexora_app`).
+
+## [Phase 2 — MCP-Native Product] — Merged in PR #3 (`ba48294`)
 
 ### Security
 - **Resolved `GHSA-mrhx-c7xc-m3w5` (CVSS 7.5 High):** Upgraded `zod` to **`4.6.7`** (supported by `@modelcontextprotocol/sdk@1.32.3` and `zod-to-json-schema@3.25.2`). `npm audit --omit=dev --audit-level=high` reports `0` vulnerabilities across both `apps/gateway` and `apps/dashboard`. Removed `|| true` from CI dependency audit gate.

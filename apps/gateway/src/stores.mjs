@@ -7,6 +7,11 @@ import { InMemoryPolicyStore, PostgresPolicyStore } from './policy-store.mjs';
 import { InMemoryTenantStore, PostgresTenantStore } from './tenancy.mjs';
 import { InMemoryToolPinStore, PostgresToolPinStore } from './tool-pins.mjs';
 import { InMemoryWebhookStore, PostgresWebhookStore } from './webhooks.mjs';
+import {
+  InMemoryAuditCheckpointStore,
+  PostgresAuditCheckpointStore,
+  createAuditCheckpointSigner,
+} from './audit-checkpoints.mjs';
 import { createSecretBox } from './secrets.mjs';
 
 /**
@@ -43,7 +48,14 @@ export async function createRuntimeStores(config, overrides = {}) {
   let toolPinStore;
   /** @type {InMemoryWebhookStore | PostgresWebhookStore} */
   let webhookStore;
+  /** @type {InMemoryAuditCheckpointStore | PostgresAuditCheckpointStore} */
+  let checkpointStore;
   const secretBox = createSecretBox(config.credentialsEncryptionKey || '');
+  const checkpointSigner = createAuditCheckpointSigner({
+    keyId: config.auditSigningKeyId || 'k1',
+    privateKeyPem: config.auditSigningPrivateKeyPem || '',
+    verifyPublicKeys: config.auditVerifyPublicKeys || {},
+  });
 
   let auditBackend = 'in_memory';
   let approvalBackend = 'in_memory';
@@ -84,6 +96,7 @@ export async function createRuntimeStores(config, overrides = {}) {
       tenantStore = new PostgresTenantStore(pgPool);
       toolPinStore = new PostgresToolPinStore(pgPool);
       webhookStore = new PostgresWebhookStore(pgPool, secretBox);
+      checkpointStore = new PostgresAuditCheckpointStore(pgPool);
       await auditStore.ping();
       auditBackend = 'postgres';
       approvalBackend = 'postgres';
@@ -105,6 +118,7 @@ export async function createRuntimeStores(config, overrides = {}) {
       tenantStore = new InMemoryTenantStore();
       toolPinStore = new InMemoryToolPinStore();
       webhookStore = new InMemoryWebhookStore();
+      checkpointStore = new InMemoryAuditCheckpointStore();
     }
 
     if (config.redisUrl) {
@@ -178,6 +192,8 @@ export async function createRuntimeStores(config, overrides = {}) {
     tenantStore,
     toolPinStore,
     webhookStore,
+    checkpointStore,
+    checkpointSigner,
     secretBox,
     backends: {
       auditStore: auditBackend,

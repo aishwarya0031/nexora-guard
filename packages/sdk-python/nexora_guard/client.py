@@ -15,6 +15,14 @@ class NexoraError(Exception):
         self.body = body or {}
 
 
+def _safe_json(res: httpx.Response) -> dict[str, Any]:
+    try:
+        data = res.json()
+        return data if isinstance(data, dict) else {"data": data}
+    except ValueError:
+        return {"error": res.text[:240] or f"HTTP {res.status_code}"}
+
+
 class NexoraClient:
     def __init__(self, base_url: str, api_key: str, timeout: float = 15.0) -> None:
         if not base_url:
@@ -38,10 +46,18 @@ class NexoraClient:
         self.close()
 
     def list_tools(self) -> dict[str, Any]:
-        res = self._client.get(f"{self.base_url}/api/tools", headers={"Authorization": self._headers["Authorization"]})
-        data = res.json()
+        try:
+            res = self._client.get(
+                f"{self.base_url}/api/tools",
+                headers={"Authorization": self._headers["Authorization"]},
+            )
+        except httpx.TimeoutException as exc:
+            raise NexoraError("Request timed out", 408) from exc
+        except httpx.RequestError as exc:
+            raise NexoraError(f"Network error: {exc}", 0) from exc
+        data = _safe_json(res)
         if res.status_code >= 400:
-            raise NexoraError(data.get("error", f"HTTP {res.status_code}"), res.status_code, data)
+            raise NexoraError(str(data.get("error", f"HTTP {res.status_code}")), res.status_code, data)
         return data
 
     def call_tool(
@@ -69,8 +85,13 @@ class NexoraClient:
                 payload["approvalId"] = apr_id
             if metadata:
                 payload["metadata"] = metadata
-            res = self._client.post(f"{self.base_url}/v1/tool-calls", headers=self._headers, json=payload)
-            return res.status_code, res.json()
+            try:
+                res = self._client.post(f"{self.base_url}/v1/tool-calls", headers=self._headers, json=payload)
+            except httpx.TimeoutException as exc:
+                raise NexoraError("Request timed out", 408) from exc
+            except httpx.RequestError as exc:
+                raise NexoraError(f"Network error: {exc}", 0) from exc
+            return res.status_code, _safe_json(res)
 
         status, data = _invoke(approval_id)
         if status == 202 and wait_for_approval and check_approval_status and data.get("approvalId"):

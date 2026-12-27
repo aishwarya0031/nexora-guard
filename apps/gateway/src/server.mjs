@@ -7,6 +7,8 @@ import { SecurityGateway } from './gateway.mjs';
 import { createRuntimeStores } from './stores.mjs';
 import { McpUpstreamManager } from './mcp-client.mjs';
 import { PolicySyncCoordinator } from './policy-sync.mjs';
+import { WebhookDeliveryWorker, buildApprovalWebhookPayload } from './webhooks.mjs';
+import { AuditCheckpointWorker } from './audit-checkpoints.mjs';
 import { createFastifyApp } from './http/app.mjs';
 import { createMetricsRegistry } from './http/metrics.mjs';
 import { decodeRouteParam } from './http/auth-helpers.mjs';
@@ -175,10 +177,57 @@ async function startServer() {
     auditStore: stores.auditStore,
     approvalInbox: stores.approvalInbox,
     sessionRecorder: stores.sessionRecorder,
+    onApprovalEvent: async ({ tenantId, type, approval }) => {
+      const payload = buildApprovalWebhookPayload(approval, config.webhookDashboardUrl);
+      await stores.webhookStore.enqueueEvent(tenantId, type, payload, {
+        idempotencyKey: `${approval.id}:${approval.status}`,
+      });
+    },
   });
   if (upstreamManager) {
     gateway.setDefaultUpstreamExecutor(upstreamManager.createGatewayExecutor(gateway));
   }
+
+  const webhookWorker = config.webhookWorkerEnabled
+    ? new WebhookDeliveryWorker({
+        webhookStore: stores.webhookStore,
+        intervalMs: config.webhookWorkerIntervalMs,
+        timeoutMs: config.webhookTimeoutMs,
+        ssrfAllowlist: config.ssrfAllowlistHosts || [],
+        allowHttp: !config.isProduction,
+        onError: (err, tenantId) => {
+          console.error(
+            JSON.stringify({
+              level: 'error',
+              msg: 'webhook_worker_error',
+              tenantId: tenantId || null,
+              error: err instanceof Error ? err.message : 'unknown error',
+            })
+          );
+        },
+      })
+    : null;
+  webhookWorker?.start();
+
+  const checkpointWorker = stores.checkpointSigner?.canSign
+    ? new AuditCheckpointWorker({
+        checkpointStore: stores.checkpointStore,
+        auditStore: stores.auditStore,
+        signer: stores.checkpointSigner,
+        intervalMs: config.auditCheckpointIntervalMs,
+        onError: (err, tenantId) => {
+          console.error(
+            JSON.stringify({
+              level: 'error',
+              msg: 'audit_checkpoint_worker_error',
+              tenantId: tenantId || null,
+              error: err instanceof Error ? err.message : 'unknown error',
+            })
+          );
+        },
+      })
+    : null;
+  checkpointWorker?.start();
 
   const app = createFastifyApp({
     config,
@@ -195,6 +244,8 @@ async function startServer() {
     tenantStore: stores.tenantStore,
     toolPinStore: stores.toolPinStore,
     webhookStore: stores.webhookStore,
+    checkpointStore: stores.checkpointStore,
+    checkpointSigner: stores.checkpointSigner,
     policySync,
     pgPool: stores.pgPool,
     rateLimiter: stores.rateLimiter,
@@ -209,6 +260,8 @@ async function startServer() {
     const forceTimer = setTimeout(() => process.exit(1), 10_000);
     forceTimer.unref?.();
 
+    await webhookWorker?.stop().catch(() => {});
+    await checkpointWorker?.stop().catch(() => {});
     await policySync.stop().catch(() => {});
     await app.close().catch(() => {});
     if (upstreamManager) {
