@@ -5,6 +5,7 @@ import { assertSafeIdentifier, assertSafeServerId } from '../../mcp-client.mjs';
 import { assertValidAgentId } from '../../agents.mjs';
 import { assertSafeOutboundUrl } from '../../ssrf.mjs';
 import { DEFAULT_TENANT_ID } from '../../tenant-db.mjs';
+import { createSignedCheckpoint, verifyCheckpointIntegrity } from '../../audit-checkpoints.mjs';
 import { decodeRouteParam, requireAdminAuth } from '../auth-helpers.mjs';
 
 const simulatePolicySchema = z.object({
@@ -30,7 +31,17 @@ const createWebhookSchema = z.object({
  * @param {object} ctx
  */
 export async function registerPhase2Routes(app, ctx) {
-  const { config, policyEngine, authenticator, tenantStore, toolPinStore, webhookStore } = ctx;
+  const {
+    config,
+    policyEngine,
+    authenticator,
+    auditStore,
+    tenantStore,
+    toolPinStore,
+    webhookStore,
+    checkpointStore,
+    checkpointSigner,
+  } = ctx;
 
   // --- Policy Templates & Simulator ---
   app.get('/v1/policies/templates', async (req, reply) => {
@@ -183,5 +194,80 @@ export async function registerPhase2Routes(app, ctx) {
     if (!principal) return;
     const tenantId = principal.tenantId || DEFAULT_TENANT_ID;
     return { deliveries: await webhookStore.listDeliveries(tenantId) };
+  });
+
+  app.post('/api/webhooks/deliveries/:id/retry', async (req, reply) => {
+    const principal = await requireAdminAuth(req, reply, authenticator, config, {
+      tenantStore,
+      minRole: 'admin',
+    });
+    if (!principal) return;
+    const tenantId = principal.tenantId || DEFAULT_TENANT_ID;
+    const deliveryId = decodeRouteParam(String(/** @type {any} */ (req.params)?.id || ''), 'deliveryId');
+    if (typeof webhookStore.retryDelivery !== 'function') {
+      return reply.code(501).send({ error: 'Retry not supported by active webhook store' });
+    }
+    const retried = await webhookStore.retryDelivery(tenantId, deliveryId);
+    if (!retried) return reply.code(404).send({ error: 'Retryable webhook delivery not found' });
+    return { delivery: retried };
+  });
+
+  // --- Signed Ed25519 Audit Checkpoints ---
+  app.get('/api/audit/checkpoints/public-keys', async (req, reply) => {
+    const principal = await requireAdminAuth(req, reply, authenticator, config, {
+      tenantStore,
+      minRole: 'viewer',
+    });
+    if (!principal) return;
+    return checkpointSigner.getPublicKeyRing();
+  });
+
+  app.get('/api/audit/checkpoints', async (req, reply) => {
+    const principal = await requireAdminAuth(req, reply, authenticator, config, {
+      tenantStore,
+      minRole: 'viewer',
+    });
+    if (!principal) return;
+    const tenantId = principal.tenantId || DEFAULT_TENANT_ID;
+    const q = /** @type {Record<string, string | undefined>} */ (req.query || {});
+    const list = await checkpointStore.list(tenantId, { limit: Number(q.limit || 50) });
+    return {
+      checkpoints: list.map((cp) => ({
+        ...cp,
+        verification: checkpointSigner.verify(cp),
+      })),
+    };
+  });
+
+  app.post('/api/audit/checkpoints', async (req, reply) => {
+    const principal = await requireAdminAuth(req, reply, authenticator, config, {
+      tenantStore,
+      minRole: 'admin',
+    });
+    if (!principal) return;
+    if (!checkpointSigner.canSign) {
+      return reply.code(503).send({
+        error: 'Audit checkpoint signing key is not configured (set AUDIT_SIGNING_PRIVATE_KEY_PEM).',
+      });
+    }
+    const tenantId = principal.tenantId || DEFAULT_TENANT_ID;
+    const checkpoint = await createSignedCheckpoint(tenantId, {
+      checkpointStore,
+      auditStore,
+      signer: checkpointSigner,
+    });
+    return reply.code(201).send({ checkpoint });
+  });
+
+  app.post('/api/audit/checkpoints/verify', async (req, reply) => {
+    const principal = await requireAdminAuth(req, reply, authenticator, config, {
+      tenantStore,
+      minRole: 'viewer',
+    });
+    if (!principal) return;
+    const tenantId = principal.tenantId || DEFAULT_TENANT_ID;
+    const latest = await checkpointStore.getLatest(tenantId);
+    const ring = checkpointSigner.getPublicKeyRing();
+    return verifyCheckpointIntegrity(latest, auditStore, ring.keys, tenantId);
   });
 }

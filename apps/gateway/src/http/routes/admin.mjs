@@ -7,6 +7,8 @@ import { replaySession } from '../../replay.mjs';
 import { assertSafeIdentifier, assertSafeServerId } from '../../mcp-client.mjs';
 import { assertValidAgentId } from '../../agents.mjs';
 import { DEFAULT_TENANT_ID } from '../../tenant-db.mjs';
+import { buildApprovalWebhookPayload } from '../../webhooks.mjs';
+import { verifyCheckpointIntegrity } from '../../audit-checkpoints.mjs';
 import {
   auditAdminAction,
   buildAgentView,
@@ -49,6 +51,9 @@ export async function registerAdminRoutes(app, ctx) {
     policyStore,
     policySync,
     tenantStore,
+    webhookStore,
+    checkpointStore,
+    checkpointSigner,
     backends,
   } = ctx;
 
@@ -474,6 +479,14 @@ export async function registerAdminRoutes(app, ctx) {
       note: body.note,
     });
     await gateway.recordApprovalResolution(resolved, admin);
+    if (webhookStore && typeof webhookStore.enqueueEvent === 'function') {
+      const payload = buildApprovalWebhookPayload(resolved, config.webhookDashboardUrl);
+      Promise.resolve(
+        webhookStore.enqueueEvent(tenantId, payload.event, payload, {
+          idempotencyKey: `${resolved.id}:${resolved.status}`,
+        })
+      ).catch(() => {});
+    }
     return { approval: resolved };
   });
 
@@ -496,11 +509,20 @@ export async function registerAdminRoutes(app, ctx) {
     const admin = await requireAdminAuth(req, reply, authenticator, config, { tenantStore, minRole: 'viewer' });
     if (!admin) return;
     const tenantId = admin.tenantId || DEFAULT_TENANT_ID;
-    if (typeof auditStore.iterate === 'function' && auditStore.pool) {
-      return verifyAuditChainStreaming(auditStore, { tenantId });
+    const result =
+      typeof auditStore.iterate === 'function' && auditStore.pool
+        ? await verifyAuditChainStreaming(auditStore, { tenantId })
+        : verifyAuditChain(await auditStore.allOrdered({ tenantId }));
+
+    if (checkpointStore && checkpointSigner) {
+      const latest = await checkpointStore.getLatest(tenantId);
+      if (latest) {
+        const ring = checkpointSigner.getPublicKeyRing();
+        const latestCheckpoint = await verifyCheckpointIntegrity(latest, auditStore, ring.keys, tenantId);
+        return { ...result, latestCheckpoint };
+      }
     }
-    const ordered = await auditStore.allOrdered({ tenantId });
-    return verifyAuditChain(ordered);
+    return result;
   });
 
   // --- Sessions & Replay ---

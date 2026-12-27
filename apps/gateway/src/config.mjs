@@ -122,6 +122,26 @@ export function loadConfig(env = process.env) {
     mcpMaxResponseBytes: Number(env.MCP_MAX_RESPONSE_BYTES || 262_144),
     mcpMaxToolsPerServer: Number(env.MCP_MAX_TOOLS_PER_SERVER || 200),
     mcpUpstreamServers: parseMcpUpstreamServers(env.MCP_UPSTREAM_SERVERS),
+    webhookWorkerEnabled: env.WEBHOOK_WORKER_ENABLED !== 'false',
+    webhookWorkerIntervalMs: Number(env.WEBHOOK_WORKER_INTERVAL_MS || 5_000),
+    webhookTimeoutMs: Number(env.WEBHOOK_TIMEOUT_MS || 5_000),
+    webhookDashboardUrl: String(env.WEBHOOK_DASHBOARD_URL || 'http://localhost:5173').trim(),
+    auditSigningKeyId: String(env.AUDIT_SIGNING_KEY_ID || 'k1').trim(),
+    auditSigningPrivateKeyPem: String(env.AUDIT_SIGNING_PRIVATE_KEY_PEM || ''),
+    auditVerifyPublicKeys: (() => {
+      const raw = String(env.AUDIT_VERIFY_PUBLIC_KEYS_JSON || '').trim();
+      if (!raw) return {};
+      try {
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          throw new Error('must be a JSON object');
+        }
+        return parsed;
+      } catch {
+        throw new Error('Invalid JSON in AUDIT_VERIFY_PUBLIC_KEYS_JSON');
+      }
+    })(),
+    auditCheckpointIntervalMs: Number(env.AUDIT_CHECKPOINT_INTERVAL_MS || 300_000),
   };
 }
 
@@ -148,6 +168,15 @@ export function validateConfig(config, env = process.env) {
   }
   if (!Number.isInteger(config.mcpMaxToolsPerServer) || config.mcpMaxToolsPerServer <= 0) {
     errors.push(`Invalid MCP_MAX_TOOLS_PER_SERVER: ${config.mcpMaxToolsPerServer}`);
+  }
+  if (!Number.isFinite(config.webhookWorkerIntervalMs) || config.webhookWorkerIntervalMs < 100) {
+    errors.push(`Invalid WEBHOOK_WORKER_INTERVAL_MS: ${config.webhookWorkerIntervalMs}`);
+  }
+  if (!Number.isFinite(config.webhookTimeoutMs) || config.webhookTimeoutMs < 50) {
+    errors.push(`Invalid WEBHOOK_TIMEOUT_MS: ${config.webhookTimeoutMs}`);
+  }
+  if (!Number.isFinite(config.auditCheckpointIntervalMs) || config.auditCheckpointIntervalMs < 1000) {
+    errors.push(`Invalid AUDIT_CHECKPOINT_INTERVAL_MS: ${config.auditCheckpointIntervalMs}`);
   }
   if (!['mock', 'mcp'].includes(config.upstreamMode)) {
     errors.push(`Invalid UPSTREAM_MODE '${config.upstreamMode}': expected 'mock' or 'mcp'`);
