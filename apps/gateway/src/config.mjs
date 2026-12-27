@@ -123,6 +123,7 @@ export function loadConfig(env = process.env) {
     appBaseUrl: String(env.APP_BASE_URL || 'http://localhost:3000').trim(),
     maxSseConnectionsPerTenant: Number(env.MAX_SSE_CONNECTIONS_PER_TENANT || 10),
     trustProxy: env.TRUST_PROXY === 'true',
+    loginAccountCeiling: Number(env.LOGIN_ACCOUNT_CEILING || 20),
     classifierUrl: String(env.CLASSIFIER_URL || '').trim(),
     classifierTimeoutMs: Number(env.CLASSIFIER_TIMEOUT_MS || 2_000),
     classifierFailMode: String(env.CLASSIFIER_FAIL_MODE || 'closed').trim().toLowerCase() === 'open' ? 'open' : 'closed',
