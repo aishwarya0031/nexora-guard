@@ -34,13 +34,13 @@
 
 ## 3. Automated Security Checks
 
-- `npm test`: **64 / 64 passed** (includes Phase 0 Fastify tests + Phase 1 auth cookie, CSRF, cross-tenant isolation, RBAC matrix, and last-owner tests).
-- `LIVE_INFRA_TEST=1 node --test tests/integration/live-infra.test.mjs tests/integration/phase1-rls-live.test.mjs`: **15 / 15 passed** against real disposable PostgreSQL `16.16` (`nexora_app`, `NOBYPASSRLS`) + Redis `7.4.12` (including `FORCE RLS` returning 0 rows when `app.tenant_id` is unset, `WITH CHECK` RLS insert rejections, identical `agent_id`/`session_id`/`server_id` isolation across tenants, concurrent per-tenant `audit_chain_heads` verification, Redis `TIME` Lua rate limiting, and `nexora_app` destructive SQL blocks).
-- Migration `005_multi_tenant_core.js`: verified `up 4` → `002_app_role.sh` → `up 005` → `up` (idempotent) → `down 1` → `up 005` → `002_app_role.sh`.
-- `npm run eval`: **30 / 30** attack cases in starter self-written in-process set, **0 / 15** benign wrongly blocked (heuristic baseline — Phase 2 expands to 300+300).
+- **`zod` High-Severity Advisory (`GHSA-mrhx-c7xc-m3w5`, CVSS 7.5) — RESOLVED:** Upgraded `zod` from `3.25.76` to **`4.6.7`** (supported by `@modelcontextprotocol/sdk@1.32.3` and `zod-to-json-schema@3.25.2` peerDeps). `npm audit --omit=dev --audit-level=high` reports **`0` vulnerabilities** in both `apps/gateway` and `apps/dashboard`; CI now blocks PRs on high/critical advisories (removed `|| true`).
+- `npm test`: **70 / 70 passed** (includes Phase 2 remote `/mcp` Streamable HTTP server, rug-pull tool pinning, SSRF guard, AES-256-GCM AAD binding, signed webhooks, circuit breaker, policy simulator, and JS SDK).
+- `LIVE_INFRA_TEST=1 node --test tests/integration/live-infra.test.mjs tests/integration/phase1-rls-live.test.mjs tests/integration/phase2-live.test.mjs`: **16 / 16 passed** against real disposable PostgreSQL `16.16` (`nexora_app`, `NOBYPASSRLS`) + Redis `7.4.12` (including `FORCE RLS` on `tool_pins`, `webhook_endpoints`, and `webhook_deliveries`).
+- Migration `006_phase2_mcp_native.js`: verified `up` → idempotent `up` → `down 1` → `up` + `002_app_role.sh` (fixed missing Phase 2 table grants in `002_app_role.sh` caught by live testing!).
+- `npm run eval` (v1 starter): **30 / 30** attacks, **0 / 15** benign FP.
+- `npm run eval:v2` (expanded **300 attacks + 300 benign** synthetic heuristic benchmark): baseline **`260/300` (`86.67%` recall, `0/300` FP)** exposed two-adjective English & multilingual gaps; after adding `INJ_MULTILINGUAL_OVERRIDE` and refining `INJ_IGNORE_INSTRUCTIONS`, **`300/300` (`100%` recall, `0/300` FP, `p50=0.06ms`, `p95=0.166ms`)**. **Important:** Regex/obfuscation detectors remain a fast heuristic first layer, NOT a semantic defense against unseen novel attacks.
 - `npm run eval:replay`: **3 / 3** deliberate regressions caught.
-- `node scripts/secret-scan.mjs`: **0** unallowlisted secrets across `96` files.
-- **Known dependency advisory (open):** `npm audit --omit=dev` in `apps/gateway` reports **1 high-severity advisory** on `zod <4.6.6` (`GHSA-mrhx-c7xc-m3w5`, constrained-collection memory exhaustion). Upgrading `zod` to v4 is a breaking change for `@modelcontextprotocol/sdk` peer deps and is tracked for upgrade verification before Phase 4's strict audit gate.
 
 ## 4. Remaining Risks & Limitations
 

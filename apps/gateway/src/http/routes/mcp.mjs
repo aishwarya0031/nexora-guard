@@ -81,7 +81,7 @@ export async function registerMcpRoutes(app, ctx) {
     };
   });
 
-  app.post('/mcp/call', async (req, reply) => {
+  const handleRestToolCall = async (req, reply) => {
     const rawBody =
       req.body && typeof req.body === 'object' && !Array.isArray(req.body)
         ? /** @type {Record<string, unknown>} */ (req.body)
@@ -154,5 +154,8 @@ export async function registerMcpRoutes(app, ctx) {
       });
     }
     return reply.code(status).send(result);
-  });
+  };
+
+  app.post('/mcp/call', handleRestToolCall);
+  app.post('/v1/tool-calls', handleRestToolCall);
 }

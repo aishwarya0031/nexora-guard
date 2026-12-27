@@ -4,6 +4,7 @@ import AuditLogTab from './AuditLogTab';
 import SessionTracesTab from './SessionTracesTab';
 import AgentsTab from './AgentsTab';
 import SettingsTab from './SettingsTab';
+import PolicySimulatorTab from './PolicySimulatorTab';
 
 const GATEWAY_URL = import.meta.env.VITE_GATEWAY_URL || 'http://localhost:8080';
 
@@ -61,7 +62,7 @@ interface Metrics {
 }
 
 export default function App() {
-  const [tab, setTab] = useState<'overview' | 'approvals' | 'audit' | 'sessions' | 'agents' | 'tools' | 'settings'>('overview');
+  const [tab, setTab] = useState<'overview' | 'approvals' | 'audit' | 'sessions' | 'agents' | 'simulator' | 'tools' | 'settings'>('overview');
   const [tokenInput, setTokenInput] = useState('');
   const [activeToken, setActiveToken] = useState('');
   const [approvals, setApprovals] = useState<Approval[]>([]);
@@ -325,6 +326,12 @@ export default function App() {
           Agents
         </button>
         <button
+          className={`btn ${tab === 'simulator' ? 'btn-tab-active' : 'btn-secondary'}`}
+          onClick={() => setTab('simulator')}
+        >
+          Simulator
+        </button>
+        <button
           className={`btn ${tab === 'tools' ? 'btn-tab-active' : 'btn-secondary'}`}
           onClick={() => setTab('tools')}
         >
@@ -419,6 +426,8 @@ export default function App() {
           authRejected={authRejected}
           onUnauthorized={handleUnauthorized}
         />
+      ) : tab === 'simulator' ? (
+        <PolicySimulatorTab gatewayUrl={GATEWAY_URL} token={activeToken} />
       ) : (
         <section>
           <div className="card" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>

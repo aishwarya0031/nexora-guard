@@ -1,0 +1,17 @@
+{
+  "name": "@nexora/sdk",
+  "version": "2.0.0",
+  "description": "Zero-dependency TypeScript/ESM client SDK for NEXORA GUARD AI Agent Security Gateway",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./src/index.d.ts",
+      "import": "./src/index.mjs"
+    }
+  },
+  "files": ["src", "README.md"],
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "license": "MIT"
+}

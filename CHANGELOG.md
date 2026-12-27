@@ -2,7 +2,24 @@
 
 All notable changes to **NEXORA GUARD** are documented in this file.
 
-## [Unreleased] — Phase 1 Multi-Tenant SaaS Core
+## [Unreleased] — Phase 2 MCP-Native Product
+
+### Security
+- **Resolved `GHSA-mrhx-c7xc-m3w5` (CVSS 7.5 High):** Upgraded `zod` to **`4.6.7`** (supported by `@modelcontextprotocol/sdk@1.32.3` and `zod-to-json-schema@3.25.2`). `npm audit --omit=dev --audit-level=high` reports `0` vulnerabilities across both `apps/gateway` and `apps/dashboard`. Removed `|| true` from CI dependency audit gate.
+- **SSRF Protection (`ssrf.mjs`):** DNS-resolving outbound URL validation blocking loopback, RFC1918, CGNAT, link-local/cloud metadata (`169.254.169.254`, `fd00:ec2::254`), IPv4-mapped IPv6, multicast/reserved IPs, non-http/https schemes, and embedded credentials.
+- **Encrypted Credentials (`secrets.mjs`):** `AES-256-GCM` envelope encryption with 12-byte CSPRNG IV and tenant+resource AAD binding (`CREDENTIALS_ENCRYPTION_KEY`); fails closed if key is missing.
+- **Tool Pinning / Rug-Pull Defense (`tool-pins.mjs`):** Pins `sha256(name + description + inputSchema)`; blocks drifted tools (`TOOL_PIN_CHANGED`) until admin approval.
+
+### Added
+- **Remote MCP Streamable HTTP Endpoint (`POST /mcp`)** + `POST /v1/tool-calls` REST alias using `@modelcontextprotocol/sdk`.
+- **Reversible Migration `006_phase2_mcp_native.js`** (`credentials_*` on `upstream_servers`, `tool_pins`, `webhook_endpoints`, `webhook_deliveries`, `FORCE RLS`) and updated `infra/postgres/002_app_role.sh`.
+- **Signed Approval Webhooks (`webhooks.mjs`):** HMAC-SHA256 signatures, argument-free payloads, exponential backoff retries, and dead-letter status.
+- **Upstream Circuit Breaker (`UpstreamCircuitBreaker`):** Exponential-backoff open/half-open/closed breaker in `mcp-client.mjs`.
+- **Policy Templates & Visual Simulator:** `GET /v1/policies/templates`, `POST /v1/policies/simulate`, and `PolicySimulatorTab.tsx` in the dashboard.
+- **SDKs & Quickstart:** Zero-dependency JS SDK (`packages/sdk-js`), Python `httpx` SDK (`packages/sdk-python`), and `docs/QUICKSTART.md`.
+- **Expanded 300+300 Eval Suite:** `evals/build-corpus-v2.mjs`, `evals/attacks-v2.json`, and `evals/run-eval-v2.mjs` (`npm run eval:v2`), plus `INJ_MULTILINGUAL_OVERRIDE` and refined `INJ_IGNORE_INSTRUCTIONS`.
+
+## [Phase 1 — Multi-Tenant SaaS Core] — Merged in PR #2 (`9795c33`)
 
 ### Added
 - **Reversible Migration `005_multi_tenant_core.js`:** Creates `tenants`, `workspaces`, `users`, `memberships`, `user_sessions`, `upstream_servers`, `upstream_tools`, `audit_chain_heads`, and `audit_checkpoints`. Backfills existing v1.0.0/Phase 0 records cleanly into the `default` tenant (`00000000-0000-0000-0000-000000000001`). Verified `up` → idempotent `up` → `down 1` → `up` on real PostgreSQL 16.

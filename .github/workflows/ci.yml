@@ -56,10 +56,10 @@ jobs:
         working-directory: apps/dashboard
         run: npm run build
 
-      - name: Dependency audit (high/critical advisory report)
+      - name: Dependency audit (block on high/critical advisories)
         run: |
-          (cd apps/gateway && npm audit --omit=dev --audit-level=high) || true
-          (cd apps/dashboard && npm audit --omit=dev --audit-level=high) || true
+          (cd apps/gateway && npm audit --omit=dev --audit-level=high)
+          (cd apps/dashboard && npm audit --omit=dev --audit-level=high)
 
   postgres-migrations:
     name: Live PostgreSQL 16 + Redis 7 Integration & Migrations
@@ -127,7 +127,7 @@ jobs:
           TEST_ADMIN_DATABASE_URL: postgres://nexora:ci_disposable_owner_password@127.0.0.1:5432/nexora
           TEST_REDIS_URL: redis://127.0.0.1:6379
           API_KEY_PEPPER: ci-disposable-pepper-value-32chars
-        run: node --test tests/integration/live-infra.test.mjs tests/integration/phase1-rls-live.test.mjs
+        run: node --test tests/integration/live-infra.test.mjs tests/integration/phase1-rls-live.test.mjs tests/integration/phase2-live.test.mjs
 
   docker-build:
     name: Validate Docker Image Builds

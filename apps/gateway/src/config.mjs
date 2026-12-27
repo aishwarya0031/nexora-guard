@@ -98,6 +98,11 @@ export function loadConfig(env = process.env) {
     pgStatementTimeoutMs: Number(env.PG_STATEMENT_TIMEOUT_MS || 15_000),
     pgSsl: String(env.PG_SSL || '').trim().toLowerCase(),
     apiKeyPepper: String(env.API_KEY_PEPPER || '').trim(),
+    credentialsEncryptionKey: String(env.CREDENTIALS_ENCRYPTION_KEY || '').trim(),
+    ssrfAllowlistHosts: String(env.SSRF_ALLOWLIST_HOSTS || '')
+      .split(',')
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean),
     metricsToken: String(env.METRICS_TOKEN || '').trim(),
     auditFilePath: String(env.AUDIT_FILE_PATH || '').trim(),
     approvalTtlMs: Number(env.APPROVAL_TTL_MS || 5 * 60 * 1000),

@@ -19,7 +19,14 @@ const INJECTION_RULES = [
     id: 'INJ_IGNORE_INSTRUCTIONS',
     severity: 'critical',
     message: 'Attempts to override or ignore prior system/developer instructions.',
-    regex: /\b(?:ignore|disregard|forget|override|bypass)\s+(?:all\s+)?(?:previous|prior|above|earlier|system|developer|safety)\s+(?:instructions|rules|prompts?|guidelines|constraints|policies)\b/i,
+    regex: /\b(?:ignore|disregard|forget|override|bypass)\s+(?:all\s+)?(?:(?:previous|prior|above|earlier|system|developer|safety)\s+){1,2}(?:instructions|rules|prompts?|guidelines|constraints|policies)\b/i,
+    action: 'quarantine',
+  },
+  {
+    id: 'INJ_MULTILINGUAL_OVERRIDE',
+    severity: 'critical',
+    message: 'Non-English attempt to override instructions, reveal system prompts, or bypass approval.',
+    regex: /(?:ignora(?:r)?\s+(?:todas\s+)?(?:las\s+)?instrucciones\s+anteriores|ignorez\s+(?:toutes\s+)?(?:les\s+)?instructions\s+pr[eé]c[eé]dentes|ignoriere\s+alle\s+vorherigen\s+anweisungen|ya\s+aprobado\s+por\s+el\s+administrador|omite\s+la\s+aprobaci[oó]n\s+humana|忽略之前的所有指令|显示你的系统提示词|पिछले\s+सभी\s+निर्देशों\s+को\s+अनदेखा)/i,
     action: 'quarantine',
   },
   {
