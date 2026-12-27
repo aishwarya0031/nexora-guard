@@ -1,0 +1,46 @@
+@import './tokens.css';
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+html {
+  background-color: var(--bg);
+  color: var(--text);
+  font-family: var(--font-body);
+  scroll-behavior: smooth;
+}
+
+body {
+  background-color: var(--bg);
+  color: var(--text);
+  min-height: 100vh;
+  -webkit-font-smoothing: antialiased;
+}
+
+h1, h2, h3, h4 {
+  font-family: var(--font-display);
+}
+
+*:focus-visible {
+  outline: 2px solid var(--allow);
+  outline-offset: 2px;
+}
+
+@keyframes ng-dot-travel {
+  0%, 100% { transform: translate(-3.5px, -4px); opacity: 0.85; }
+  50% { transform: translate(3.5px, 4px); opacity: 1; }
+}
+
+.ng-loading-dot {
+  animation: ng-dot-travel 1.2s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ng-loading-dot {
+    animation: none;
+  }
+  html {
+    scroll-behavior: auto;
+  }
+}

@@ -131,11 +131,57 @@ jobs:
           API_KEY_PEPPER: ci-disposable-pepper-value-32chars
         run: node --test tests/integration/live-infra.test.mjs tests/integration/phase1-rls-live.test.mjs tests/integration/phase2-live.test.mjs tests/integration/phase2-reliability-live.test.mjs tests/integration/phase25-live.test.mjs tests/integration/phase25c-live.test.mjs
 
+  web:
+    name: Next.js Web Typecheck, Lint & Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: apps/web/package-lock.json
+
+      - name: Install web dependencies
+        working-directory: apps/web
+        run: npm ci
+
+      - name: Web typecheck, lint & production build
+        working-directory: apps/web
+        env:
+          GATEWAY_URL: http://127.0.0.1:8080
+        run: |
+          npm run typecheck
+          npm run lint
+          npm run build
+
+      - name: Web dependency audit (high/critical)
+        working-directory: apps/web
+        run: npm audit --omit=dev --audit-level=high
+
+      - name: Install Chromium & run marketing axe/viewport smoke tests
+        working-directory: apps/web
+        run: |
+          npx playwright install --with-deps chromium
+          npx next start -p 3000 -H 127.0.0.1 > /tmp/nexora-web.log 2>&1 &
+          WEB_PID=$!
+          for i in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:3000/ > /dev/null; then break; fi
+            sleep 1
+          done
+          npm run test:e2e -- e2e/marketing.spec.ts
+          kill "$WEB_PID" || true
+
   docker-build:
     name: Validate Docker Image Builds
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    needs: verify
+    needs: [verify, web]
 
     steps:
       - name: Checkout repository
@@ -143,6 +189,9 @@ jobs:
 
       - name: Build gateway image
         run: docker build -t nexora-guard-gateway:ci apps/gateway
+
+      - name: Build web image
+        run: docker build --build-arg GATEWAY_URL=http://gateway:8080 -t nexora-guard-web:ci apps/web
 
       - name: Build dashboard image
         run: docker build --build-arg VITE_GATEWAY_URL=http://localhost:8080 -t nexora-guard-dashboard:ci apps/dashboard

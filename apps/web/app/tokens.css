@@ -1,0 +1,13 @@
+:root {
+  --bg: #070B10;
+  --panel: #0B1118;
+  --border: #2B3A4A;
+  --text: #EAF2F8;
+  --muted: #8FA3B5;
+  --allow: #2DE2B1;
+  --review: #F5B544;
+  --block: #FF5C6C;
+  --font-display: 'Space Grotesk', system-ui, -apple-system, sans-serif;
+  --font-body: 'Inter', system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+}
