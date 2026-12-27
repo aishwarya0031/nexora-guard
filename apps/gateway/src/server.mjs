@@ -182,6 +182,15 @@ async function startServer() {
       await stores.webhookStore.enqueueEvent(tenantId, type, payload, {
         idempotencyKey: `${approval.id}:${approval.status}`,
       });
+      await stores.eventBroker?.publish(tenantId, {
+        type: 'approval.created',
+        approvalId: approval.id,
+        status: approval.status,
+        agentId: approval.agentId,
+        serverId: approval.serverId,
+        toolName: approval.toolName,
+        riskLevel: approval.riskLevel,
+      });
     },
   });
   if (upstreamManager) {
@@ -246,6 +255,9 @@ async function startServer() {
     webhookStore: stores.webhookStore,
     checkpointStore: stores.checkpointStore,
     checkpointSigner: stores.checkpointSigner,
+    accountFlowStore: stores.accountFlowStore,
+    emailSender: stores.emailSender,
+    eventBroker: stores.eventBroker,
     policySync,
     pgPool: stores.pgPool,
     rateLimiter: stores.rateLimiter,

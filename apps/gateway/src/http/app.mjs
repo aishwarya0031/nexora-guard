@@ -11,6 +11,9 @@ import { InMemoryTenantStore, TenancyError } from '../tenancy.mjs';
 import { InMemoryToolPinStore } from '../tool-pins.mjs';
 import { InMemoryWebhookStore } from '../webhooks.mjs';
 import { InMemoryAuditCheckpointStore, createAuditCheckpointSigner } from '../audit-checkpoints.mjs';
+import { InMemoryAccountFlowStore } from '../account-flows.mjs';
+import { EventStreamBroker } from '../events.mjs';
+import { createEmailSender } from '../email.mjs';
 import { SsrfBlockedError } from '../ssrf.mjs';
 import { SecretsError } from '../secrets.mjs';
 import { HttpError } from './auth-helpers.mjs';
@@ -22,6 +25,7 @@ import { registerTenantRoutes } from './routes/tenants.mjs';
 import { registerMcpRoutes } from './routes/mcp.mjs';
 import { registerRemoteMcpRoutes } from './routes/mcp-remote.mjs';
 import { registerPhase2Routes } from './routes/phase2.mjs';
+import { registerEventRoutes } from './routes/events.mjs';
 import { registerAdminRoutes } from './routes/admin.mjs';
 
 /**
@@ -57,6 +61,9 @@ export function createFastifyApp(deps) {
       privateKeyPem: config.auditSigningPrivateKeyPem || '',
       verifyPublicKeys: config.auditVerifyPublicKeys || {},
     }),
+    accountFlowStore = new InMemoryAccountFlowStore(tenantStore),
+    emailSender = createEmailSender({ driver: 'console' }),
+    eventBroker = new EventStreamBroker(),
     policySync = null,
     pgPool = null,
     rateLimiter = gateway?.rateLimiter,
@@ -198,6 +205,9 @@ export function createFastifyApp(deps) {
     webhookStore,
     checkpointStore,
     checkpointSigner,
+    accountFlowStore,
+    emailSender,
+    eventBroker,
     policySync,
     rateLimiter,
     backends,
@@ -209,6 +219,7 @@ export function createFastifyApp(deps) {
     await registerAuthRoutes(instance, ctx);
     await registerTenantRoutes(instance, ctx);
     await registerPhase2Routes(instance, ctx);
+    await registerEventRoutes(instance, ctx);
     await registerMcpRoutes(instance, ctx);
     await registerRemoteMcpRoutes(instance, ctx);
     instance.register(async (adminScope) => {
