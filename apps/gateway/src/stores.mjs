@@ -184,7 +184,10 @@ export async function createRuntimeStores(config, overrides = {}) {
     redisSub: redisSubClient,
     maxConnectionsPerTenant: config.maxSseConnectionsPerTenant || 10,
   });
-  const loginThrottle = new LoginAttemptThrottle({ redisClient });
+  const loginThrottle = new LoginAttemptThrottle({
+    redisClient,
+    accountCeiling: config.loginAccountCeiling || 20,
+  });
   await eventBroker.start();
 
   async function close() {

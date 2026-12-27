@@ -252,7 +252,7 @@ test('TRUST_PROXY controls whether X-Forwarded-For is honored for auth rate limi
       method: 'POST',
       url: '/api/auth/login',
       headers: { 'x-forwarded-for': '203.0.113.1' },
-      payload: { email: 'x@example.com', password: 'wrong-password-123' },
+      payload: { email: `x-${i}@example.com`, password: 'wrong-password-123' },
     });
     assert.equal(r.statusCode, 401);
   }
@@ -281,7 +281,7 @@ test('TRUST_PROXY controls whether X-Forwarded-For is honored for auth rate limi
       method: 'POST',
       url: '/api/auth/login',
       headers: { 'x-forwarded-for': `198.51.100.${i}` },
-      payload: { email: 'x@example.com', password: 'wrong-password-123' },
+      payload: { email: `x-${i}@example.com`, password: 'wrong-password-123' },
     });
     assert.equal(r.statusCode, 401);
   }

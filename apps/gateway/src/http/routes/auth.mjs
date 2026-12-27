@@ -8,6 +8,12 @@ import {
   assertCanInviteRole,
   validatePasswordPolicy,
 } from '../../account-flows.mjs';
+
+// Fixed synthetic scrypt2 hash used ONLY to equalize timing when an email does not exist.
+const DUMMY_SCRYPT_HASH =
+  'scrypt2:16384:8:1:00112233445566778899aabbccddeeff:' +
+  '0'.repeat(128);
+const GENERIC_LOGIN_ERROR = 'Invalid email or password';
 import { InMemoryRateLimiter } from '../../rate-limiter.mjs';
 import { assertValidTenantId } from '../../tenant-db.mjs';
 import {
@@ -29,6 +35,8 @@ const registerBodySchema = z.object({
 const loginBodySchema = z.object({
   email: z.string().email().max(254),
   password: z.string().min(1).max(200),
+  challengeToken: z.string().trim().min(16).max(256).optional(),
+  captchaToken: z.string().trim().min(1).max(2048).optional(),
 });
 
 const switchTenantBodySchema = z.object({
@@ -142,14 +150,13 @@ export async function registerAuthRoutes(app, ctx) {
       return reply.code(400).send({ error: 'Email and password are required' });
     }
     const ip = clientIp(req);
-    const user = await tenantStore.getUserByEmail(parsed.data.email);
-    if (!user || user.status !== 'active') {
-      return reply.code(401).send({ error: 'Invalid email or password' });
-    }
+    const emailKey = parsed.data.email.trim().toLowerCase();
+    const user = await tenantStore.getUserByEmail(emailKey);
+    const hasActiveUser = Boolean(user && user.status === 'active' && user.passwordHash);
 
-    // Per-(account, IP) progressive backoff & temporary lockout:
-    // prevents an attacker from locking out the legitimate user from another IP.
-    const check = await throttle.check(user.id, ip);
+    // Key throttling by normalized email hash (NOT user.id) so unknown and existing
+    // accounts return identical 423/401/403 status codes and response bodies.
+    const check = await throttle.check(emailKey, ip);
     if (check.blocked) {
       reply.header('Retry-After', String(Math.max(1, Math.ceil(check.retryAfterMs / 1000))));
       return reply.code(423).send({
@@ -159,10 +166,35 @@ export async function registerAuthRoutes(app, ctx) {
       });
     }
 
-    const ok = await verifyPasswordAsync(parsed.data.password, user.passwordHash);
+    // Check global per-account ceiling across IPs: require email/CAPTCHA challenge
+    // instead of hard-locking the account.
+    let challengeCleared = false;
+    if (check.challengeRequired) {
+      if (parsed.data.challengeToken && accountFlowStore) {
+        const consumed = await accountFlowStore.consumeToken(parsed.data.challengeToken, 'email_verify');
+        if (consumed && consumed.email === emailKey) {
+          challengeCleared = true;
+        }
+      } else if (parsed.data.captchaToken && typeof ctx.captchaVerifier === 'function') {
+        challengeCleared = Boolean(await ctx.captchaVerifier(parsed.data.captchaToken, ip));
+      }
+      if (!challengeCleared) {
+        return reply.code(403).send({
+          error: 'Additional verification required. Check your email to confirm sign-in.',
+          challengeRequired: true,
+        });
+      }
+    }
+
+    // Always run scrypt against either the real hash or DUMMY_SCRYPT_HASH to equalize timing.
+    const passwordOk = await verifyPasswordAsync(
+      parsed.data.password,
+      hasActiveUser ? user.passwordHash : DUMMY_SCRYPT_HASH
+    );
+    const ok = hasActiveUser && passwordOk;
     if (!ok) {
-      const fail = await throttle.recordFailure(user.id, ip);
-      if (fail.shouldNotify && emailSender) {
+      const fail = await throttle.recordFailure(emailKey, ip);
+      if (hasActiveUser && fail.shouldNotify && emailSender) {
         Promise.resolve(
           emailSender.send({
             to: user.email,
@@ -172,14 +204,33 @@ export async function registerAuthRoutes(app, ctx) {
           })
         ).catch(() => {});
       }
+      if (hasActiveUser && fail.shouldSendChallenge && accountFlowStore && emailSender) {
+        Promise.resolve(
+          accountFlowStore
+            .issueToken({
+              purpose: 'email_verify',
+              userId: user.id,
+              email: user.email,
+              ttlMs: PASSWORD_RESET_TTL_MS,
+            })
+            .then((issued) =>
+              emailSender.send({
+                to: user.email,
+                subject: 'Confirm your NEXORA GUARD sign-in',
+                template: 'signin_challenge',
+                text: `We detected many failed sign-in attempts across multiple IPs. Confirm sign-in using: ${appBaseUrl}/login?challenge=${encodeURIComponent(issued.rawToken)}`,
+              })
+            )
+        ).catch(() => {});
+      }
       if (fail.locked) {
         reply.header('Retry-After', String(Math.max(1, Math.ceil(fail.backoffMs / 1000))));
         return reply.code(423).send({ error: 'Too many failed attempts from this IP. Please try again later.' });
       }
-      return reply.code(401).send({ error: 'Invalid email or password' });
+      return reply.code(401).send({ error: GENERIC_LOGIN_ERROR });
     }
 
-    await throttle.clear(user.id, ip);
+    await throttle.clear(emailKey, ip, { clearGlobal: challengeCleared });
     if (needsPasswordRehash(user.passwordHash) && typeof tenantStore.updateUserPasswordHash === 'function') {
       const upgraded = await hashPasswordAsync(parsed.data.password);
       await tenantStore.updateUserPasswordHash(user.id, upgraded);

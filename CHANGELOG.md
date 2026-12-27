@@ -2,7 +2,14 @@
 
 All notable changes to **NEXORA GUARD** are documented in this file.
 
-## [Unreleased] — Phase 2.5b Hardening (`phase2.5b/hardening`)
+## [Unreleased] — Phase 2.5c Auth Polish (`phase2.5c/auth-polish`)
+
+### Security
+- **Login enumeration protection (`auth.mjs`, `login-throttle.mjs`):** Unknown/inactive emails execute dummy async `scrypt2` verification and share the exact same hashed-email throttle keys as real accounts, returning identical `401`, `423`, and `403` (`challengeRequired`) responses with equalized median timing.
+- **Global per-account ceiling across IPs (`LOGIN_ACCOUNT_CEILING`, default `20`/hr):** Distributed failed logins trigger an email sign-in confirmation challenge (or optional `captchaVerifier` hook) instead of hard-locking the victim's account.
+- **Atomic Redis Lua throttle (`login-throttle.mjs`):** Replaced `GET`-then-`SET` with atomic Lua `INCR` + first-write `EXPIRE` and `SET ... NX` notification/challenge flags (verified live with 50 parallel failures counting exactly `50`).
+
+## [Phase 2.5b Hardening] — Merged in PR #6 (`417b4fe`)
 
 ### Added
 - **External Unseen Eval (`microsoft/BIPIA`, MIT):** Added `evals/download-bipia.mjs`, `evals/run-eval-external.mjs`, and [docs/EVALS.md](./docs/EVALS.md). Measured **`0/75` recall (`0.0%`)** and **`0/150` FPR (`0.0%`)** on commit `a004b69ec0dd446e0afd461d98cb5e96e120a5d0`. Removed wording implying regex heuristics protect against indirect prompt injection in general.
