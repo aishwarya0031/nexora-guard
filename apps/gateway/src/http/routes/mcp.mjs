@@ -14,7 +14,7 @@ import { mcpCallBodySchema } from '../schemas.mjs';
  * @param {object} ctx
  */
 export async function registerMcpRoutes(app, ctx) {
-  const { config, policyEngine, authenticator, gateway, upstreamManager, agentRegistry, tenantStore, metrics } = ctx;
+  const { config, policyEngine, authenticator, gateway, upstreamManager, agentRegistry, tenantStore, eventBroker, metrics } = ctx;
 
   app.get('/api/tools', async (req, reply) => {
     const principal =
@@ -130,6 +130,24 @@ export async function registerMcpRoutes(app, ctx) {
     metrics?.toolCallsTotal.inc({ decision: result.decision });
     metrics?.gatewayLatencySeconds.observe(elapsedSec);
     if (result.decision === 'rate_limited') metrics?.rateLimitedTotal.inc();
+    if (eventBroker) {
+      Promise.resolve(
+        eventBroker.publish(agentPrincipal.tenantId || DEFAULT_TENANT_ID, {
+          type: 'tool_call.decision',
+          decision: result.decision,
+          riskLevel: result.riskLevel,
+          serverId: body.serverId,
+          toolName: body.toolName,
+          agentId: agentPrincipal.id,
+          sessionId: body.sessionId,
+          auditId: result.auditId,
+          approvalId: result.approvalId || undefined,
+          latencyMs: result.latencyMs,
+          redactionCount: result.redactions?.count || 0,
+          quarantined: Boolean(result.quarantined),
+        })
+      ).catch(() => {});
+    }
 
     const status =
       result.decision === 'pending_approval'

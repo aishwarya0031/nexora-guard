@@ -6,8 +6,8 @@
   "scripts": {
     "dev:gateway": "node apps/gateway/src/server.mjs",
     "demo:mcp-server": "node apps/gateway/src/demo-mcp-server.mjs",
-    "test": "node --test tests/gateway.test.mjs tests/security-hardening.test.mjs tests/mcp-integration.test.mjs tests/security-phase2.test.mjs tests/strict-quarantine.test.mjs tests/rbac-and-interop.test.mjs tests/session-traces-postgres.test.mjs tests/agents-and-policies.test.mjs tests/phase0-http.test.mjs tests/phase1-multitenancy.test.mjs tests/phase2-mcp-native.test.mjs tests/phase2-reliability.test.mjs",
-    "test:live": "node --test tests/integration/live-infra.test.mjs tests/integration/phase1-rls-live.test.mjs tests/integration/phase2-live.test.mjs tests/integration/phase2-reliability-live.test.mjs",
+    "test": "node --test tests/gateway.test.mjs tests/security-hardening.test.mjs tests/mcp-integration.test.mjs tests/security-phase2.test.mjs tests/strict-quarantine.test.mjs tests/rbac-and-interop.test.mjs tests/session-traces-postgres.test.mjs tests/agents-and-policies.test.mjs tests/phase0-http.test.mjs tests/phase1-multitenancy.test.mjs tests/phase2-mcp-native.test.mjs tests/phase2-reliability.test.mjs tests/phase25-readiness.test.mjs",
+    "test:live": "node --test tests/integration/live-infra.test.mjs tests/integration/phase1-rls-live.test.mjs tests/integration/phase2-live.test.mjs tests/integration/phase2-reliability-live.test.mjs tests/integration/phase25-live.test.mjs",
     "demo": "node scripts/demo-email-attack.mjs",
     "demo:full": "node scripts/demo-full-product.mjs",
     "demo:reset": "node scripts/demo-reset.mjs",

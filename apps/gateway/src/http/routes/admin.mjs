@@ -54,6 +54,7 @@ export async function registerAdminRoutes(app, ctx) {
     webhookStore,
     checkpointStore,
     checkpointSigner,
+    eventBroker,
     backends,
   } = ctx;
 
@@ -253,6 +254,16 @@ export async function registerAdminRoutes(app, ctx) {
       requestId: req.id,
       metadata: { agentId: updated.agentId, status: nextStatus },
     });
+    if (eventBroker) {
+      Promise.resolve(
+        eventBroker.publish(tenantId, {
+          type: 'agent.status_changed',
+          agentId: updated.agentId,
+          status: nextStatus,
+          actorId: admin.id,
+        })
+      ).catch(() => {});
+    }
     return {
       agent: await buildAgentView(updated, { policyEngine, upstreamManager, sessionRecorder, tenantId }),
     };
@@ -479,6 +490,20 @@ export async function registerAdminRoutes(app, ctx) {
       note: body.note,
     });
     await gateway.recordApprovalResolution(resolved, admin);
+    if (eventBroker) {
+      Promise.resolve(
+        eventBroker.publish(tenantId, {
+          type: 'approval.resolved',
+          approvalId: resolved.id,
+          status: resolved.status,
+          agentId: resolved.agentId,
+          serverId: resolved.serverId,
+          toolName: resolved.toolName,
+          riskLevel: resolved.riskLevel,
+          actorId: admin.id,
+        })
+      ).catch(() => {});
+    }
     if (webhookStore && typeof webhookStore.enqueueEvent === 'function') {
       const payload = buildApprovalWebhookPayload(resolved, config.webhookDashboardUrl);
       Promise.resolve(

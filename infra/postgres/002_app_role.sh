@@ -139,6 +139,14 @@ BEGIN
     REVOKE ALL ON TABLE users FROM PUBLIC, "${APP_USER}";
     GRANT SELECT, INSERT ON TABLE users TO "${APP_USER}";
     GRANT UPDATE (name, password_hash, status, updated_at) ON TABLE users TO "${APP_USER}";
+    IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'users' AND column_name = 'email_verified_at') THEN
+      GRANT UPDATE (email_verified_at, failed_login_attempts, locked_until, password_changed_at) ON TABLE users TO "${APP_USER}";
+    END IF;
+  END IF;
+  IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'account_tokens') THEN
+    REVOKE ALL ON TABLE account_tokens FROM PUBLIC, "${APP_USER}";
+    GRANT SELECT, INSERT ON TABLE account_tokens TO "${APP_USER}";
+    GRANT UPDATE (consumed_at) ON TABLE account_tokens TO "${APP_USER}";
   END IF;
   IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'memberships') THEN
     REVOKE ALL ON TABLE memberships FROM PUBLIC, "${APP_USER}";

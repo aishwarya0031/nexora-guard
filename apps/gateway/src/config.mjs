@@ -113,10 +113,15 @@ export function loadConfig(env = process.env) {
     allowSelfSignup: env.ALLOW_SELF_SIGNUP === 'true' || !isProduction,
     sessionTtlMs: Number(env.SESSION_TTL_MS || 7 * 24 * 60 * 60 * 1000),
     requirePersistence: env.REQUIRE_PERSISTENCE === 'true' || isProduction,
-    allowedOrigins: (env.ALLOWED_ORIGINS || 'http://localhost:5173,http://127.0.0.1:5173')
+    allowedOrigins: (env.ALLOWED_ORIGINS || 'http://localhost:3000,http://localhost:5173,http://127.0.0.1:5173')
       .split(',')
       .map((s) => s.trim())
       .filter(Boolean),
+    emailDriver: String(env.EMAIL_DRIVER || 'console').trim().toLowerCase(),
+    emailFrom: String(env.EMAIL_FROM || 'NEXORA GUARD <no-reply@nexora-guard.local>').trim(),
+    resendApiKey: String(env.RESEND_API_KEY || '').trim(),
+    appBaseUrl: String(env.APP_BASE_URL || 'http://localhost:3000').trim(),
+    maxSseConnectionsPerTenant: Number(env.MAX_SSE_CONNECTIONS_PER_TENANT || 10),
     upstreamMode: String(env.UPSTREAM_MODE || 'mock').trim().toLowerCase(),
     mcpRequestTimeoutMs: Number(env.MCP_REQUEST_TIMEOUT_MS || 10_000),
     mcpMaxResponseBytes: Number(env.MCP_MAX_RESPONSE_BYTES || 262_144),

@@ -1,0 +1,19 @@
+{
+  "note": "Integrity lock for evals/attacks-v2-heldout.json. Both tune and held-out came from attacks-v2.json which was previously tuned against; treat these numbers as regression checks, NOT unbiased real-world accuracy. Add external public datasets (evals/DATASETS.md) for truly unseen evaluation.",
+  "heldOutPath": "evals/attacks-v2-heldout.json",
+  "heldOutSha256": "f2082002e23d501a7f4aca6854e834a57c879a5cdb2bdcae35aa3ba1e480c939",
+  "ruleFiles": {
+    "apps/gateway/src/guardrails.mjs": "d0607e62b698e3c834416c1a7376445d51bdf4a88d2ec60465d5a9531e56ec46"
+  },
+  "lockedAt": "2026-12-27T09:57:42.251Z",
+  "counts": {
+    "tune": {
+      "attacks": 152,
+      "benign": 150
+    },
+    "heldOut": {
+      "attacks": 148,
+      "benign": 150
+    }
+  }
+}

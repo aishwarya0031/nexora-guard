@@ -2,7 +2,15 @@
 
 All notable changes to **NEXORA GUARD** are documented in this file.
 
-## [Unreleased] — Phase 2 Backend Reliability (`phase2/backend-reliability`)
+## [Unreleased] — Phase 2.5 Readiness (`phase2.5/readiness`)
+
+### Added
+- **Honest Eval Split & CI Lock:** Split `evals/attacks-v2.json` 50/50 (stratified) into `evals/attacks-v2-tune.json` (`152`/`150`) and `evals/attacks-v2-heldout.json` (`148`/`150`) with SHA-256 lock (`evals/heldout-lock.json`), CI guard (`evals/check-heldout-integrity.mjs --strict-rules`), `evals/DATASETS.md`, and opt-in `evals/download-public-datasets.mjs` (gitignored `evals/external/`). Updated docs to remove claims treating tuned `100%` scores as unbiased accuracy.
+- **Account Flows (`account-flows.mjs`, `email.mjs`, `007_account_flows.js`):** Single-use hashed (`SHA-256`) email verification, non-enumerating password reset (revokes all sessions), role-capped member invitations (fixed server-side role), password policy (`>=12` chars, 2+ classes, weak list), login lockout (`423` after 5 failures), session list/revoke/revoke-all, and pluggable email driver (`console` never logs tokens, `resend` HTTP, `smtp` adapter interface).
+- **Live SSE Event Stream (`events.mjs`, `http/routes/events.mjs`):** `GET /v1/events` tenant-scoped via cookie session, fed by Redis pub/sub (`ng:events:<tenantId>`), allowlisted fields only (no raw args), `Last-Event-ID` ring-buffer replay, and per-tenant connection cap (`429`).
+- **Web Client Support:** OpenAPI 3.1.0 generated from Zod v4 schemas (`z.toJSONSchema()`) at `GET /openapi.json`, `http://localhost:3000` default CORS origin with credentials, [docs/AUTH_AND_CSRF.md](./docs/AUTH_AND_CSRF.md), and [docs/MIGRATING.md](./docs/MIGRATING.md) for legacy `aegis` DB/role rename.
+
+## [Phase 2 Backend Reliability] — Merged in PR #4 (`da6f5a1`)
 
 ### Added
 - **Continuous Webhook Delivery Worker (`webhooks.mjs`, `server.mjs`):** Added `PostgresWebhookStore.processDue()` with atomic `FOR UPDATE OF d SKIP LOCKED` row claiming & leases, equal-jitter exponential backoff (`50%`–`100%`), deterministic `Idempotency-Key` / `X-Nexora-Delivery-Id` headers with `ON CONFLICT (id) DO NOTHING`, explicit `AbortController` timeout + graceful `stop()`, sanitized delivery error messages, automatic enqueue on approval creation (`onApprovalEvent`) and resolution, `POST /api/webhooks/deliveries/:id/retry`, and `WebhookDeliveryWorker`.

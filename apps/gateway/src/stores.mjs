@@ -5,6 +5,9 @@ import { PostgresSessionRecorder, SessionRecorder } from './replay.mjs';
 import { InMemoryAgentRegistry, PostgresAgentRegistry } from './agents.mjs';
 import { InMemoryPolicyStore, PostgresPolicyStore } from './policy-store.mjs';
 import { InMemoryTenantStore, PostgresTenantStore } from './tenancy.mjs';
+import { InMemoryAccountFlowStore, PostgresAccountFlowStore } from './account-flows.mjs';
+import { EventStreamBroker } from './events.mjs';
+import { createEmailSender } from './email.mjs';
 import { InMemoryToolPinStore, PostgresToolPinStore } from './tool-pins.mjs';
 import { InMemoryWebhookStore, PostgresWebhookStore } from './webhooks.mjs';
 import {
@@ -50,6 +53,15 @@ export async function createRuntimeStores(config, overrides = {}) {
   let webhookStore;
   /** @type {InMemoryAuditCheckpointStore | PostgresAuditCheckpointStore} */
   let checkpointStore;
+  /** @type {InMemoryAccountFlowStore | PostgresAccountFlowStore} */
+  let accountFlowStore;
+  /** @type {EventStreamBroker} */
+  let eventBroker;
+  const emailSender = createEmailSender({
+    driver: config.emailDriver || 'console',
+    from: config.emailFrom,
+    resendApiKey: config.resendApiKey,
+  });
   const secretBox = createSecretBox(config.credentialsEncryptionKey || '');
   const checkpointSigner = createAuditCheckpointSigner({
     keyId: config.auditSigningKeyId || 'k1',
@@ -97,6 +109,7 @@ export async function createRuntimeStores(config, overrides = {}) {
       toolPinStore = new PostgresToolPinStore(pgPool);
       webhookStore = new PostgresWebhookStore(pgPool, secretBox);
       checkpointStore = new PostgresAuditCheckpointStore(pgPool);
+      accountFlowStore = new PostgresAccountFlowStore(pgPool);
       await auditStore.ping();
       auditBackend = 'postgres';
       approvalBackend = 'postgres';
@@ -119,6 +132,7 @@ export async function createRuntimeStores(config, overrides = {}) {
       toolPinStore = new InMemoryToolPinStore();
       webhookStore = new InMemoryWebhookStore();
       checkpointStore = new InMemoryAuditCheckpointStore();
+      accountFlowStore = new InMemoryAccountFlowStore(tenantStore);
     }
 
     if (config.redisUrl) {
@@ -164,7 +178,15 @@ export async function createRuntimeStores(config, overrides = {}) {
     throw err;
   }
 
+  eventBroker = new EventStreamBroker({
+    redisPub: redisClient,
+    redisSub: redisSubClient,
+    maxConnectionsPerTenant: config.maxSseConnectionsPerTenant || 10,
+  });
+  await eventBroker.start();
+
   async function close() {
+    await eventBroker.stop().catch(() => {});
     if (agentRegistry instanceof PostgresAgentRegistry) {
       await agentRegistry.detachRedis().catch(() => {});
     }
@@ -194,6 +216,9 @@ export async function createRuntimeStores(config, overrides = {}) {
     webhookStore,
     checkpointStore,
     checkpointSigner,
+    accountFlowStore,
+    emailSender,
+    eventBroker,
     secretBox,
     backends: {
       auditStore: auditBackend,
