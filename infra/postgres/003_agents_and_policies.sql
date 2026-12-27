@@ -1,6 +1,6 @@
 -- NEXORA GUARD — Additive Schema: Persistent Agent Registry & Dynamic Policy Rules
 -- Safe to run on both fresh databases and existing live databases without resetting pgdata.
--- Must be executed by the privileged owner/migration role (`aegis`).
+-- Must be executed by the privileged owner/migration role (`nexora`).
 
 CREATE TABLE IF NOT EXISTS agents (
   agent_id          TEXT PRIMARY KEY,

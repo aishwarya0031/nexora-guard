@@ -183,6 +183,11 @@ export class InMemoryPolicyStore {
   constructor() {
     /** @type {Map<string, ReturnType<typeof mapPgRuleRow>>} */
     this.rules = new Map();
+    this.version = 1;
+  }
+
+  async getVersion() {
+    return this.version;
   }
 
   /** @param {{ agentId?: string; includeDisabled?: boolean }} [filters] */
@@ -217,6 +222,7 @@ export class InMemoryPolicyStore {
       updatedAt: now,
     };
     this.rules.set(rec.id, rec);
+    this.version += 1;
     return { ...rec, rateLimit: rec.rateLimit ? { ...rec.rateLimit } : null };
   }
 
@@ -274,6 +280,7 @@ export class InMemoryPolicyStore {
     }
     rec.updatedBy = actorId;
     rec.updatedAt = new Date().toISOString();
+    this.version += 1;
     return { ...rec, rateLimit: rec.rateLimit ? { ...rec.rateLimit } : null };
   }
 
@@ -329,6 +336,31 @@ export class PostgresPolicyStore {
     return mapPgRuleRow(res.rows[0]);
   }
 
+  async getVersion() {
+    const res = await this.pool.query('SELECT version FROM policy_versions WHERE id = 1');
+    return res.rows.length > 0 ? Number(res.rows[0].version || 1) : 1;
+  }
+
+  /**
+   * Bumps `policy_versions` inside an existing transaction (or pool) so replicas
+   * converge deterministically via Redis pub/sub or polling fallback.
+   * @param {{ query: (text: string, params?: unknown[]) => Promise<{ rows: Record<string, unknown>[] }> }} runner
+   * @param {string} actorId
+   */
+  async _bumpVersion(runner, actorId) {
+    const res = await runner.query(
+      `INSERT INTO policy_versions (id, version, updated_at, updated_by)
+       VALUES (1, 2, NOW(), $1)
+       ON CONFLICT (id) DO UPDATE
+       SET version = policy_versions.version + 1,
+           updated_at = NOW(),
+           updated_by = EXCLUDED.updated_by
+       RETURNING version`,
+      [actorId]
+    );
+    return Number(res.rows[0]?.version || 1);
+  }
+
   /**
    * @param {Record<string, unknown>} input
    * @param {string} actorId
@@ -364,7 +396,9 @@ export class PostgresPolicyStore {
         now,
       ]
     );
-    return mapPgRuleRow(res.rows[0]);
+    const rule = mapPgRuleRow(res.rows[0]);
+    await this._bumpVersion(this.pool, actorId).catch(() => {});
+    return rule;
   }
 
   /**
@@ -440,7 +474,9 @@ export class PostgresPolicyStore {
     if (res.rows.length === 0) {
       throw new RegistryError(`Policy rule '${id}' not found`, 404, 'RULE_NOT_FOUND');
     }
-    return mapPgRuleRow(res.rows[0]);
+    const rule = mapPgRuleRow(res.rows[0]);
+    await this._bumpVersion(this.pool, actorId).catch(() => {});
+    return rule;
   }
 
   /**

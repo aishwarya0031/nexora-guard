@@ -2,8 +2,8 @@ services:
   postgres:
     image: postgres:16-alpine
     environment:
-      POSTGRES_DB: aegis
-      POSTGRES_USER: aegis
+      POSTGRES_DB: ${POSTGRES_DB:-nexora}
+      POSTGRES_USER: ${POSTGRES_USER:-nexora}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
       POSTGRES_APP_USER: ${POSTGRES_APP_USER:-nexora_app}
       POSTGRES_APP_PASSWORD: ${POSTGRES_APP_PASSWORD:?Set POSTGRES_APP_PASSWORD in .env}
@@ -15,7 +15,7 @@ services:
       - ./infra/postgres/002_app_role.sh:/docker-entrypoint-initdb.d/002_app_role.sh:ro
       - ./infra/postgres/003_agents_and_policies.sql:/docker-entrypoint-initdb.d/003_agents_and_policies.sql:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U aegis -d aegis"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-nexora} -d ${POSTGRES_DB:-nexora}"]
       interval: 5s
       timeout: 5s
       retries: 5
@@ -31,6 +31,30 @@ services:
       timeout: 3s
       retries: 5
 
+  # Dedicated migration runner using the privileged owner role (never run DDL as nexora_app).
+  migrate:
+    build:
+      context: ./apps/gateway
+    environment:
+      MIGRATE_DATABASE_URL: postgres://${POSTGRES_USER:-nexora}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-nexora}
+    volumes:
+      - ./infra/migrations:/migrations:ro
+    command:
+      [
+        "./node_modules/.bin/node-pg-migrate",
+        "up",
+        "--migrations-dir",
+        "/migrations",
+        "--migration-filename-format",
+        "index",
+        "--database-url-var",
+        "MIGRATE_DATABASE_URL",
+      ]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
   gateway:
     build:
       context: ./apps/gateway
@@ -38,8 +62,15 @@ services:
       NODE_ENV: ${NODE_ENV:-production}
       PORT: "8080"
       HOST: "0.0.0.0"
-      DATABASE_URL: postgres://${POSTGRES_APP_USER:-nexora_app}:${POSTGRES_APP_PASSWORD:?Set POSTGRES_APP_PASSWORD in .env}@postgres:5432/aegis
+      DATABASE_URL: postgres://${POSTGRES_APP_USER:-nexora_app}:${POSTGRES_APP_PASSWORD:?Set POSTGRES_APP_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-nexora}
+      PG_POOL_MAX: ${PG_POOL_MAX:-20}
+      PG_IDLE_TIMEOUT_MS: ${PG_IDLE_TIMEOUT_MS:-30000}
+      PG_CONNECT_TIMEOUT_MS: ${PG_CONNECT_TIMEOUT_MS:-5000}
+      PG_STATEMENT_TIMEOUT_MS: ${PG_STATEMENT_TIMEOUT_MS:-15000}
+      PG_SSL: ${PG_SSL:-disable}
       REDIS_URL: redis://redis:6379
+      API_KEY_PEPPER: ${API_KEY_PEPPER:-}
+      METRICS_TOKEN: ${METRICS_TOKEN:-}
       GATEWAY_ADMIN_TOKENS: ${GATEWAY_ADMIN_TOKENS:-}
       GATEWAY_ADMIN_TOKEN_HASHES: ${GATEWAY_ADMIN_TOKEN_HASHES:-}
       GATEWAY_AGENT_TOKENS: ${GATEWAY_AGENT_TOKENS:-}
@@ -58,6 +89,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
       redis:
         condition: service_healthy
     healthcheck:
@@ -66,7 +99,7 @@ services:
           "CMD",
           "node",
           "-e",
-          "fetch('http://127.0.0.1:8080/api/health').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))",
+          "fetch('http://127.0.0.1:8080/readyz').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))",
         ]
       interval: 5s
       timeout: 5s

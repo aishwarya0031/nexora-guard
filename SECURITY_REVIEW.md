@@ -22,7 +22,7 @@
 | --- | --- | --- |
 | High | Output quarantine previously risked returning preview/findings | Strict fail-closed `403 blocked_guardrail` with generic agent message; raw findings kept in admin-only audit record |
 | High | First-write cross-agent `sessionId` race allowed losing audit write | Replaced read-check with atomic `claimSessionOwner()` PK-conflict transaction before rate limiting/audit |
-| High | Gateway previously connected to PostgreSQL as superuser owner `aegis` | Activated least-privilege `nexora_app` role (`002_app_role.sh`, `003_agents_and_policies.sql`); verified `25/25` prohibited SQL ops blocked |
+| High | Gateway previously connected to PostgreSQL as superuser owner `aegis` (now default `nexora`) | Activated least-privilege `nexora_app` role (`002_app_role.sh`, `infra/migrations/*`); verified live against Postgres 16 |
 | Medium | `GET /api/metrics` lacked admin auth | Protected with `requireAdminAuth()` and updated dashboard |
 | Medium | Direct `callTool()` outside gateway pipeline was possible | Enforced single-call `WeakSet` execution tickets |
 | Medium | Unbounded upstream MCP response sizes | Added `MCP_MAX_RESPONSE_BYTES` (default `256 KiB`), nesting depth cap (`32`), tool count cap (`200`) |
@@ -34,10 +34,12 @@
 
 ## 3. Automated Security Checks
 
-- `npm test`: **59 / 59 passed** (negative auth, spoofing, approval tampering, quarantine, RBAC, ownership race, agent lifecycle, policy floor, live stdio & Streamable HTTP MCP).
-- `npm run eval`: **30 / 30 (100%)** attack cases blocked/flagged, **0 / 15 (0%)** benign wrongly blocked.
-- `npm run eval:replay`: **3 / 3 (100%)** deliberate regressions caught.
-- `node scripts/secret-scan.mjs`: **0** unallowlisted secrets across `64` files.
+- `npm test`: **62 / 62 passed** (includes Phase 0 Fastify `/healthz`, `/readyz`, `/metrics`, `X-Request-Id`, `zod`, empty JSON body tests).
+- `LIVE_INFRA_TEST=1 node --test tests/integration/live-infra.test.mjs`: **9 / 9 passed** against real disposable PostgreSQL `16.16` (`nexora_app`) + Redis `7.4.12` (50 concurrent audit appends + streaming verify, 20-way double-approval race, 10-way cross-agent session ownership race, 25-way Redis limiter atomicity, 2,000-event O(1) `session_events` scaling, two-replica policy sync in `27.6 ms`, two-replica `ngk_live_*` auth invalidation, and `nexora_app` destructive SQL blocks).
+- `npm run eval`: **30 / 30** attack cases in starter self-written in-process set, **0 / 15** benign wrongly blocked (heuristic baseline — Phase 2 expands to 300+300).
+- `npm run eval:replay`: **3 / 3** deliberate regressions caught.
+- `node scripts/secret-scan.mjs`: **0** unallowlisted secrets across `88` files.
+- **Known dependency advisory (open):** `npm audit --omit=dev` in `apps/gateway` reports **1 high-severity advisory** on `zod <4.6.6` (`GHSA-mrhx-c7xc-m3w5`, constrained-collection memory exhaustion). Upgrading `zod` to v4 is a breaking change for `@modelcontextprotocol/sdk` peer deps and is tracked for upgrade verification before Phase 4's strict audit gate.
 
 ## 4. Remaining Risks & Limitations
 

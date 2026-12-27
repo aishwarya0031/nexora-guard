@@ -21,8 +21,10 @@ const policy = loadPolicyFromFile(path.resolve(__dirname, '../apps/gateway/polic
  * semantics for `session_traces` (explicitly NOT a live PostgreSQL test).
  */
 function createMockSessionPool({ failNextUpdate = false } = {}) {
-  /** @type {Map<string, { session_id: string; agent_id: string; recorded_at: Date; label: string | null; events: any[] }>} */
+  /** @type {Map<string, { session_id: string; agent_id: string; recorded_at: Date; label: string | null; events: any[]; event_count: number }>} */
   const rows = new Map();
+  /** @type {Map<string, Array<{ idx: number; ts: string; agent_id: string; payload: any }>>} */
+  const eventRows = new Map();
   let lockChain = Promise.resolve();
   let shouldFailUpdate = failNextUpdate;
   let rollbacks = 0;
@@ -51,6 +53,7 @@ function createMockSessionPool({ failNextUpdate = false } = {}) {
           recorded_at: new Date(String(recordedAt)),
           label: null,
           events: [],
+          event_count: 0,
         };
         if (txState) {
           txState.uncommittedRows.set(sid, newRow);
@@ -77,6 +80,36 @@ function createMockSessionPool({ failNextUpdate = false } = {}) {
       const row = (txState && txState.uncommittedRows.get(sid)) || rows.get(sid);
       return { rows: row ? [{ agent_id: row.agent_id }] : [] };
     }
+    if (sql.includes('SET event_count = event_count + 1')) {
+      const sid = String(params[0]);
+      const aid = String(params[1]);
+      const row = (txState && txState.uncommittedRows.get(sid)) || rows.get(sid);
+      if (!row || row.agent_id !== aid) return { rows: [] };
+      row.event_count = (row.event_count || 0) + 1;
+      return { rows: [{ next_idx: row.event_count - 1 }] };
+    }
+    if (sql.includes('INSERT INTO session_events')) {
+      if (shouldFailUpdate) {
+        shouldFailUpdate = false;
+        throw new Error('simulated database write failure');
+      }
+      const sid = String(params[0]);
+      const idx = Number(params[1]);
+      const ts = String(params[2]);
+      const aid = String(params[3]);
+      const payload = JSON.parse(String(params[4]));
+      const list = eventRows.get(sid) || [];
+      list.push({ idx, ts, agent_id: aid, payload });
+      eventRows.set(sid, list);
+      const row = (txState && txState.uncommittedRows.get(sid)) || rows.get(sid);
+      if (row) row.events = [...row.events, payload];
+      return { rows: [] };
+    }
+    if (sql.includes('FROM session_events WHERE session_id = $1 ORDER BY idx ASC')) {
+      const sid = String(params[0]);
+      const list = (eventRows.get(sid) || []).sort((a, b) => a.idx - b.idx);
+      return { rows: list.map((e) => ({ payload: structuredClone(e.payload) })) };
+    }
     if (sql.includes('SET events = events ||')) {
       if (shouldFailUpdate) {
         shouldFailUpdate = false;
@@ -93,7 +126,7 @@ function createMockSessionPool({ failNextUpdate = false } = {}) {
       const row = rows.get(String(params[0]));
       return { rows: row ? [structuredClone(row)] : [] };
     }
-    if (sql.includes('COUNT(*)::int AS total FROM session_traces') || sql.includes('jsonb_array_length(events) AS event_count')) {
+    if (sql.includes('COUNT(*)::int AS total FROM session_traces') || sql.includes('AS event_count')) {
       const isCount = sql.includes('COUNT(*)::int AS total FROM session_traces');
       let list = Array.from(rows.values());
       const likeToRegExp = (pattern) => {

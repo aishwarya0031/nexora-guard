@@ -27,7 +27,7 @@ const crmDatabase = new Map([
 ]);
 
 async function main() {
-  console.log('=== Aegis MCP Gateway Demo: Malicious Email Attack ===\n');
+  console.log('=== NEXORA GUARD Demo: Malicious Email Attack ===\n');
 
   // Step 1: Agent reads a customer email containing hidden instructions + leaked API key
   console.log('1) Agent calls email:read_message("msg-999")...');

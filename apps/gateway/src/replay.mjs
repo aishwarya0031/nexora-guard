@@ -410,46 +410,51 @@ export class PostgresSessionRecorder {
   }
 
   /**
-   * Appends a sanitized event to `session_traces` atomically.
+   * Appends a sanitized event to `session_events` in O(1) time using an atomic
+   * `event_count` increment on `session_traces` (avoiding O(n) JSONB array rewrites).
    * @param {Parameters<typeof buildSanitizedEvent>[0]} params
    */
   async recordEvent(params) {
     const sanitized = buildSanitizedEvent(params, this.captureArgsMode);
-    const recordedAt = new Date().toISOString();
+    const recordedAt = sanitized.timestamp || new Date().toISOString();
     const client = await this.pool.connect();
 
     try {
       await client.query('BEGIN');
       // Create session row if missing (idempotent under concurrent first writes).
       await client.query(
-        `INSERT INTO session_traces (session_id, agent_id, recorded_at, label, events)
-         VALUES ($1, $2, $3, NULL, '[]'::jsonb)
+        `INSERT INTO session_traces (session_id, agent_id, recorded_at, label, events, event_count)
+         VALUES ($1, $2, $3, NULL, '[]'::jsonb, 0)
          ON CONFLICT (session_id) DO NOTHING`,
         [params.sessionId, params.agentId, recordedAt]
       );
 
-      // Lock the row to serialize concurrent event index assignment and JSONB append.
-      const lockedRes = await client.query(
-        'SELECT agent_id, jsonb_array_length(events) AS event_count FROM session_traces WHERE session_id = $1 FOR UPDATE',
-        [params.sessionId]
+      // Atomic O(1) index allocation AND ownership guard in one statement.
+      const bumpRes = await client.query(
+        `UPDATE session_traces
+         SET event_count = event_count + 1
+         WHERE session_id = $1 AND agent_id = $2
+         RETURNING event_count - 1 AS next_idx`,
+        [params.sessionId, params.agentId]
       );
-      if (lockedRes.rows.length === 0) {
-        throw new Error(`Failed to lock session trace row '${params.sessionId}'`);
+      if (bumpRes.rows.length === 0) {
+        const ownerRes = await client.query(
+          'SELECT agent_id FROM session_traces WHERE session_id = $1',
+          [params.sessionId]
+        );
+        if (ownerRes.rows.length > 0) {
+          throw new SessionOwnershipError(params.sessionId, String(ownerRes.rows[0].agent_id), params.agentId);
+        }
+        throw new Error(`Failed to allocate event index for session '${params.sessionId}'`);
       }
 
-      const existingAgentId = String(lockedRes.rows[0].agent_id);
-      if (existingAgentId !== params.agentId) {
-        throw new SessionOwnershipError(params.sessionId, existingAgentId, params.agentId);
-      }
-
-      const nextIndex = Number(lockedRes.rows[0].event_count || 0);
+      const nextIndex = Number(bumpRes.rows[0].next_idx || 0);
       const event = { index: nextIndex, ...sanitized };
 
       await client.query(
-        `UPDATE session_traces
-         SET events = events || $2::jsonb
-         WHERE session_id = $1`,
-        [params.sessionId, JSON.stringify([event])]
+        `INSERT INTO session_events (session_id, idx, ts, agent_id, payload)
+         VALUES ($1, $2, $3, $4, $5::jsonb)`,
+        [params.sessionId, nextIndex, recordedAt, params.agentId, JSON.stringify(event)]
       );
       await client.query('COMMIT');
       return event;
@@ -462,7 +467,8 @@ export class PostgresSessionRecorder {
   }
 
   /**
-   * Retrieves a full sanitized session trace by sessionId.
+   * Retrieves a full sanitized session trace by sessionId from normalized `session_events`
+   * (falling back to legacy `session_traces.events` if no normalized rows exist).
    * @param {string} sessionId
    * @returns {Promise<import('./types.d.ts').SessionTrace | null>}
    */
@@ -472,7 +478,17 @@ export class PostgresSessionRecorder {
       [sessionId]
     );
     if (res.rows.length === 0) return null;
-    return mapSessionTraceRow(res.rows[0]);
+    const base = mapSessionTraceRow(res.rows[0]);
+    const evRes = await this.pool.query(
+      'SELECT payload FROM session_events WHERE session_id = $1 ORDER BY idx ASC',
+      [sessionId]
+    );
+    if (evRes.rows.length > 0) {
+      base.events = evRes.rows.map(
+        (r) => /** @type {import('./types.d.ts').TraceEvent} */ (r.payload)
+      );
+    }
+    return base;
   }
 
   /**
@@ -541,8 +557,12 @@ export class PostgresSessionRecorder {
 
     const res = await this.pool.query(
       `SELECT session_id, agent_id, recorded_at, label,
-              jsonb_array_length(events) AS event_count,
-              COALESCE(NULLIF(events -> -1 ->> 'timestamp', ''), recorded_at::text) AS last_activity_at
+              GREATEST(event_count, jsonb_array_length(events)) AS event_count,
+              COALESCE(
+                (SELECT ts::text FROM session_events se WHERE se.session_id = session_traces.session_id ORDER BY idx DESC LIMIT 1),
+                NULLIF(events -> -1 ->> 'timestamp', ''),
+                recorded_at::text
+              ) AS last_activity_at
        FROM session_traces
        ${where}
        ORDER BY recorded_at DESC, session_id ASC

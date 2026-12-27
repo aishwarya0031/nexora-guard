@@ -6,16 +6,16 @@ set -eu
 # manually against an existing database without resetting pgdata.
 #
 # Required environment variables (supplied via Docker Compose / shell, never hardcoded):
-#   POSTGRES_USER         - privileged DB owner / migration role
-#   POSTGRES_DB           - target database name
+#   POSTGRES_USER         - privileged DB owner / migration role (default: nexora)
+#   POSTGRES_DB           - target database name (default: nexora)
 #   POSTGRES_APP_PASSWORD - password for the restricted runtime role (URL-safe recommended)
 # Optional:
 #   POSTGRES_APP_USER     - restricted runtime role name (default: nexora_app)
 
 APP_USER="${POSTGRES_APP_USER:-nexora_app}"
 APP_PASSWORD="${POSTGRES_APP_PASSWORD:-}"
-DB_NAME="${POSTGRES_DB:-aegis}"
-OWNER_USER="${POSTGRES_USER:-aegis}"
+DB_NAME="${POSTGRES_DB:-nexora}"
+OWNER_USER="${POSTGRES_USER:-nexora}"
 
 if [ -z "$APP_PASSWORD" ]; then
   echo "ERROR: POSTGRES_APP_PASSWORD must be set to configure the least-privilege role." >&2
@@ -34,8 +34,6 @@ if [ "$APP_USER" = "$OWNER_USER" ]; then
   exit 1
 fi
 
-# Escape single quotes for SQL string literal without echoing the secret or placing it in argv.
-# Also reject newlines/NUL bytes implicitly via tr/check.
 case "$APP_PASSWORD" in
   *'
 '*)
@@ -68,50 +66,64 @@ BEGIN
 END
 \$\$;
 
--- Tighten PUBLIC access on database, schema, tables, and future tables.
 REVOKE ALL ON DATABASE "${DB_NAME}" FROM PUBLIC;
 REVOKE ALL ON SCHEMA public FROM PUBLIC;
-REVOKE ALL ON TABLE audit_logs, approvals, session_traces FROM PUBLIC;
 ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE ALL ON TABLES FROM PUBLIC;
 ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE ALL ON SEQUENCES FROM PUBLIC;
 ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE ALL ON FUNCTIONS FROM PUBLIC;
 
--- Explicitly strip any excess privileges before granting the exact runtime minimum.
-REVOKE ALL ON TABLE audit_logs, approvals, session_traces FROM "${APP_USER}";
 REVOKE ALL ON SCHEMA public FROM "${APP_USER}";
 REVOKE ALL ON DATABASE "${DB_NAME}" FROM "${APP_USER}";
-
--- Least-privilege grants matching gateway runtime queries only:
 GRANT CONNECT ON DATABASE "${DB_NAME}" TO "${APP_USER}";
 GRANT USAGE ON SCHEMA public TO "${APP_USER}";
 
--- audit_logs: append-only (no UPDATE, DELETE, TRUNCATE, TRIGGER, REFERENCES).
-GRANT SELECT, INSERT ON TABLE audit_logs TO "${APP_USER}";
-
--- approvals: create + state transitions only (immutable identity/args/hash columns).
-GRANT SELECT, INSERT ON TABLE approvals TO "${APP_USER}";
-GRANT UPDATE (status, resolved_at, resolved_by, resolution_note) ON TABLE approvals TO "${APP_USER}";
-
--- session_traces: claim ownership + append events only (immutable owner/metadata columns).
-GRANT SELECT, INSERT ON TABLE session_traces TO "${APP_USER}";
-GRANT UPDATE (events) ON TABLE session_traces TO "${APP_USER}";
-
--- agents & policy_rules (if migration 003 has already run):
 DO \$\$
 BEGIN
+  IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'audit_logs') THEN
+    REVOKE ALL ON TABLE audit_logs FROM PUBLIC, "${APP_USER}";
+    GRANT SELECT, INSERT ON TABLE audit_logs TO "${APP_USER}";
+  END IF;
+  IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'approvals') THEN
+    REVOKE ALL ON TABLE approvals FROM PUBLIC, "${APP_USER}";
+    GRANT SELECT, INSERT ON TABLE approvals TO "${APP_USER}";
+    GRANT UPDATE (status, resolved_at, resolved_by, resolution_note) ON TABLE approvals TO "${APP_USER}";
+  END IF;
+  IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'session_traces') THEN
+    REVOKE ALL ON TABLE session_traces FROM PUBLIC, "${APP_USER}";
+    GRANT SELECT, INSERT ON TABLE session_traces TO "${APP_USER}";
+    IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'session_traces' AND column_name = 'event_count') THEN
+      GRANT UPDATE (events, event_count) ON TABLE session_traces TO "${APP_USER}";
+    ELSE
+      GRANT UPDATE (events) ON TABLE session_traces TO "${APP_USER}";
+    END IF;
+  END IF;
+  IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'session_events') THEN
+    REVOKE ALL ON TABLE session_events FROM PUBLIC, "${APP_USER}";
+    GRANT SELECT, INSERT ON TABLE session_events TO "${APP_USER}";
+  END IF;
   IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'agents') THEN
-    REVOKE ALL ON TABLE agents FROM PUBLIC;
-    REVOKE ALL ON TABLE agents FROM "${APP_USER}";
+    REVOKE ALL ON TABLE agents FROM PUBLIC, "${APP_USER}";
     GRANT SELECT, INSERT ON TABLE agents TO "${APP_USER}";
     GRANT UPDATE (display_name, description, status, token_hash, token_version, token_rotated_at, updated_at)
       ON TABLE agents TO "${APP_USER}";
+    IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'agents' AND column_name = 'key_prefix') THEN
+      GRANT UPDATE (key_prefix, key_hash, scopes, expires_at, last_used_at, revoked_at)
+        ON TABLE agents TO "${APP_USER}";
+    END IF;
   END IF;
   IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'policy_rules') THEN
-    REVOKE ALL ON TABLE policy_rules FROM PUBLIC;
-    REVOKE ALL ON TABLE policy_rules FROM "${APP_USER}";
+    REVOKE ALL ON TABLE policy_rules FROM PUBLIC, "${APP_USER}";
     GRANT SELECT, INSERT ON TABLE policy_rules TO "${APP_USER}";
     GRANT UPDATE (action, risk_level, reason, rate_limit_max, rate_limit_window_seconds, enabled, priority, updated_by, updated_at)
       ON TABLE policy_rules TO "${APP_USER}";
+  END IF;
+  IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'audit_verification_state') THEN
+    REVOKE ALL ON TABLE audit_verification_state FROM PUBLIC, "${APP_USER}";
+    GRANT SELECT, INSERT, UPDATE ON TABLE audit_verification_state TO "${APP_USER}";
+  END IF;
+  IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'policy_versions') THEN
+    REVOKE ALL ON TABLE policy_versions FROM PUBLIC, "${APP_USER}";
+    GRANT SELECT, INSERT, UPDATE ON TABLE policy_versions TO "${APP_USER}";
   END IF;
 END
 \$\$;

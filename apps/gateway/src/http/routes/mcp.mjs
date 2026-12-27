@@ -1,0 +1,131 @@
+import { assertSafeIdentifier, assertSafeServerId } from '../../mcp-client.mjs';
+import { authenticateAgentPrincipal, requireAdminAuth, requireAgentAuth } from '../auth-helpers.mjs';
+import { mcpCallBodySchema } from '../schemas.mjs';
+
+/**
+ * Registers MCP interception and tool catalog routes.
+ * @param {import('fastify').FastifyInstance} app
+ * @param {object} ctx
+ */
+export async function registerMcpRoutes(app, ctx) {
+  const { config, policyEngine, authenticator, gateway, upstreamManager, agentRegistry, metrics } = ctx;
+
+  app.get('/api/tools', async (req, reply) => {
+    const principal =
+      authenticator.authenticateAdminHeaders(req.headers) ||
+      (await authenticateAgentPrincipal(req, authenticator, agentRegistry));
+    if (!principal) {
+      return reply.code(401).send({ error: 'Unauthorized: invalid or missing Bearer token' });
+    }
+    const discovered = upstreamManager ? upstreamManager.listTools() : [];
+    const tools =
+      principal.role === 'admin'
+        ? discovered
+        : discovered.filter(
+            (t) =>
+              policyEngine.evaluate({
+                serverId: t.serverId,
+                toolName: t.toolName,
+                agentId: principal.id,
+              }).action !== 'deny'
+          );
+    return {
+      mode: config.upstreamMode,
+      upstreams: upstreamManager ? upstreamManager.status() : [],
+      tools,
+    };
+  });
+
+  app.post('/api/tools/refresh', async (req, reply) => {
+    const admin = requireAdminAuth(req, reply, authenticator, config);
+    if (!admin) return;
+    if (!upstreamManager) {
+      return {
+        mode: config.upstreamMode,
+        diffs: [],
+        errors: [],
+        status: [],
+        tools: [],
+      };
+    }
+    const report = await upstreamManager.refreshAllTools();
+    return {
+      mode: config.upstreamMode,
+      ...report,
+    };
+  });
+
+  app.post('/mcp/call', async (req, reply) => {
+    const rawBody =
+      req.body && typeof req.body === 'object' && !Array.isArray(req.body)
+        ? /** @type {Record<string, unknown>} */ (req.body)
+        : {};
+
+    // Authenticate first so unauthenticated callers never probe field validation or schema rules.
+    const agentPrincipal = await requireAgentAuth(req, reply, authenticator, config, rawBody, agentRegistry);
+    if (!agentPrincipal) return;
+
+    const parsed = mcpCallBodySchema.safeParse(rawBody);
+    if (!parsed.success) {
+      const hasArgsIssue = parsed.error.issues.some((i) => i.path[0] === 'args');
+      return reply.code(400).send({
+        error: hasArgsIssue
+          ? 'args must be a JSON object when provided'
+          : 'Missing required string fields: sessionId, serverId, toolName',
+      });
+    }
+    const body = parsed.data;
+
+    // Never allow untrusted body fields to carry auth credentials downstream.
+    const rawMetadata = body.metadata ? { ...body.metadata } : {};
+    delete rawMetadata.authorization;
+    delete rawMetadata.authToken;
+
+    assertSafeServerId(body.serverId);
+    assertSafeIdentifier(body.toolName, 'toolName');
+
+    const startHr = performance.now();
+    const result = await gateway.handleToolCall({
+      sessionId: body.sessionId,
+      agentId: agentPrincipal.id,
+      serverId: body.serverId,
+      toolName: body.toolName,
+      args: body.args ?? {},
+      approvalId: body.approvalId?.trim() || undefined,
+      metadata: {
+        ...rawMetadata,
+        agentAuthMethod: agentPrincipal.authMethod,
+        requestId: req.id,
+      },
+    });
+    const elapsedSec = (performance.now() - startHr) / 1000;
+
+    metrics?.toolCallsTotal.inc({ decision: result.decision });
+    metrics?.gatewayLatencySeconds.observe(elapsedSec);
+    if (result.decision === 'rate_limited') metrics?.rateLimitedTotal.inc();
+
+    const status =
+      result.decision === 'pending_approval'
+        ? 202
+        : result.decision === 'rate_limited'
+          ? 429
+          : result.decision === 'upstream_error'
+            ? 502
+            : result.ok
+              ? 200
+              : 403;
+
+    if (result.decision === 'blocked_guardrail' && result.quarantined) {
+      return reply.code(403).send({
+        ok: false,
+        auditId: result.auditId,
+        decision: 'blocked_guardrail',
+        riskLevel: result.riskLevel,
+        reason: result.reason,
+        latencyMs: result.latencyMs,
+        quarantined: true,
+      });
+    }
+    return reply.code(status).send(result);
+  });
+}

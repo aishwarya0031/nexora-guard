@@ -72,7 +72,7 @@ export class RedisRateLimiter {
    * @param {{ eval: (...args: unknown[]) => Promise<unknown[]>; ping?: () => Promise<string> }} redisClient An ioredis-compatible client instance
    * @param {string} [prefix]
    */
-  constructor(redisClient, prefix = 'aegis:rl:') {
+  constructor(redisClient, prefix = 'nexora:rl:') {
     this.redis = redisClient;
     this.prefix = prefix;
   }

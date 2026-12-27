@@ -107,7 +107,7 @@ test('Multiple independent agents: register, hashed-only storage, rotate, disabl
   });
   assert.equal(rAlpha.status, 201);
   const alphaBody = await rAlpha.json();
-  assert.ok(alphaBody.token.startsWith('nxg_'));
+  assert.ok(alphaBody.token.startsWith('ngk_live_'));
   assert.equal(alphaBody.agent.tokenHash, undefined);
   assert.equal(alphaBody.agent.hasToken, true);
   assert.equal(alphaBody.agent.tokenVersion, 1);
