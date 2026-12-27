@@ -2,7 +2,19 @@
 
 All notable changes to **NEXORA GUARD** are documented in this file.
 
-## [Unreleased] — Phase 2.5c Auth Polish (`phase2.5c/auth-polish`)
+## [Unreleased] — Phase 3 Web (`phase3/web`)
+
+### Added
+- **Brand SVG Kit (`brand/`, `apps/web/public/`):** Logo mark, dark/light lockups, mono mark, favicon, OG image (`1200×630`), and `brand/README.md`.
+- **Next.js 15 Marketing Site & Cookie-Auth Console (`apps/web`):**
+  - Public marketing routes: `/`, `/how-it-works`, `/security` (honest BIPIA `0/75` recall + `0/150` FPR), `/pricing` (placeholder tiers), `/docs`, `/contact` with GSAP/Framer Motion animations and `prefers-reduced-motion` support.
+  - Auth routes: `/login` (supports `401`, `423`, and `403 challengeRequired`), `/register`, `/verify-email`, `/forgot-password`, `/reset-password`, `/accept-invite` using `HttpOnly` `ng_session` cookies + `X-CSRF-Token` (no admin Bearer tokens in browser JS).
+  - Authenticated `/app` console shell (server-side `getServerSession()` gate, sidebar with live Approvals badge, tenant switcher, time range selector, `Cmd/Ctrl+K` palette, SSE `useEventStream()` status) and 10 pages: Overview (Recharts breakdown + risk heatmap + live feed), Activity, Approvals (required note + `J`/`K` navigation), Agents (one-time API key reveal), Policies + dry-run Simulator, Sessions + Replay, Tools + Pinning, Audit & Integrity (Ed25519 checkpoints + JSON export), Settings (members, invitations, webhooks + delivery retry, active sessions), and Onboarding wizard.
+  - Self-hosted `@fontsource` fonts (`Space Grotesk`, `Inter`, `JetBrains Mono`) for offline Docker builds and zero external font requests.
+  - `apps/web/Dockerfile` (multi-stage standalone, non-root `USER nextjs`, healthcheck), `web` service in `docker-compose.yml`, CI `web` job (typecheck, lint, build, prod audit, Playwright/axe smoke tests), and `apps/web/e2e/` specs.
+- **Security:** Upgraded `next` and `eslint-config-next` to **`15.5.31`** and pinned `postcss@8.5.35` override (`npm audit --omit=dev --audit-level=high` → `0 vulnerabilities`).
+
+## [Phase 2.5c Auth Polish] — Merged in PR #8 (`9cdc53f`)
 
 ### Security
 - **Login enumeration protection (`auth.mjs`, `login-throttle.mjs`):** Unknown/inactive emails execute dummy async `scrypt2` verification and share the exact same hashed-email throttle keys as real accounts, returning identical `401`, `423`, and `403` (`challengeRequired`) responses with equalized median timing.

@@ -128,6 +128,20 @@ services:
       retries: 10
       start_period: 10s
 
+  web:
+    build:
+      context: ./apps/web
+      args:
+        GATEWAY_URL: http://gateway:8080
+    environment:
+      GATEWAY_URL: http://gateway:8080
+      NODE_ENV: production
+    ports:
+      - "3000:3000"
+    depends_on:
+      gateway:
+        condition: service_healthy
+
   dashboard:
     build:
       context: ./apps/dashboard
