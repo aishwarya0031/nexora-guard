@@ -15,6 +15,7 @@ import { PostgresAgentRegistry } from '../../apps/gateway/src/agents.mjs';
 import { PostgresPolicyStore } from '../../apps/gateway/src/policy-store.mjs';
 import { PolicySyncCoordinator } from '../../apps/gateway/src/policy-sync.mjs';
 import { SecurityGateway } from '../../apps/gateway/src/gateway.mjs';
+import { DEFAULT_TENANT_ID, withTenant } from '../../apps/gateway/src/tenant-db.mjs';
 
 const ENABLED = process.env.LIVE_INFRA_TEST === '1';
 const DB_URL = process.env.TEST_DATABASE_URL || '';
@@ -162,9 +163,9 @@ test('LIVE INFRA: Phase 0 invariants against real PostgreSQL 16 (nexora_app) and
       assert.equal(rej.reason.statusCode, 403);
     }
 
-    const auditRows = await pool.query('SELECT agent_id FROM audit_logs WHERE session_id = $1', [
-      contestedSessionId,
-    ]);
+    const auditRows = await withTenant(pool, DEFAULT_TENANT_ID, (client) =>
+      client.query('SELECT agent_id FROM audit_logs WHERE session_id = $1', [contestedSessionId])
+    );
     assert.equal(auditRows.rows.length, 1);
     const winner = fulfilled[0].value;
     assert.ok(winner.ok);

@@ -132,14 +132,19 @@ export class PolicyEngine {
 
   /**
    * Checks whether a candidate rule attempts to weaken a stricter static/global rule.
-   * @param {{ server: string; tool: string; action: 'allow' | 'require_approval' | 'deny' }} candidate
+   * @param {{ server: string; tool: string; action: 'allow' | 'require_approval' | 'deny'; tenantId?: string }} candidate
    */
   findStricterGlobalRule(candidate) {
     const serverId = String(candidate.server || '');
     const toolName = String(candidate.tool || '');
+    const tenantId = candidate.tenantId ? String(candidate.tenantId) : '';
     const candidateStrictness = ACTION_STRICTNESS[candidate.action] || 0;
     const allGlobal = [...this.policy.rules, ...this.dynamicRules].filter(
-      (r) => r.agents === undefined && matchesPattern(r.server, serverId) && matchesPattern(r.tool, toolName)
+      (r) =>
+        (!r.tenantId || (tenantId && r.tenantId === tenantId)) &&
+        r.agents === undefined &&
+        matchesPattern(r.server, serverId) &&
+        matchesPattern(r.tool, toolName)
     );
     // Also detect global wildcard rules matching candidate server/tool literally.
     return (
@@ -151,14 +156,19 @@ export class PolicyEngine {
 
   /**
    * Evaluates a tool call against static + dynamic permission rules.
-   * @param {Pick<import('./types.d.ts').ToolCallRequest, 'serverId' | 'toolName' | 'agentId'>} request
+   * Tenant-scoped dynamic rules ONLY match requests from their owning `tenantId`.
+   * @param {Pick<import('./types.d.ts').ToolCallRequest, 'serverId' | 'toolName' | 'agentId'> & { tenantId?: string }} request
    */
   evaluate(request) {
     const serverId = String(request.serverId || '');
     const toolName = String(request.toolName || '');
     const agentId = typeof request.agentId === 'string' ? request.agentId.trim() : '';
+    const tenantId = typeof request.tenantId === 'string' && request.tenantId.trim() ? request.tenantId.trim() : '';
 
-    const allRules = [...this.policy.rules, ...this.dynamicRules];
+    const allRules = [...this.policy.rules, ...this.dynamicRules].filter((candidate) => {
+      if (!candidate.tenantId) return true;
+      return !tenantId ? candidate.tenantId === '00000000-0000-0000-0000-000000000001' : candidate.tenantId === tenantId;
+    });
     const toolMatches = (candidate) =>
       matchesPattern(candidate.server, serverId) &&
       matchesPattern(candidate.tool, toolName);

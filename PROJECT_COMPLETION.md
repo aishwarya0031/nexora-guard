@@ -19,6 +19,8 @@
 | I — Regression & Security Evaluation | **DONE** | 59/59 tests, 0 typecheck diagnostics, dashboard build PASS, demo PASS, eval 30/30 (0/15 FP), replay 3/3 |
 | J — Final Polish & GitHub Release | **DONE** | Merged into `main`, pushed to GitHub (`origin/main`), and tagged `v1.0.0` |
 | K — Professional 8–10 Min Product Demo | **DONE** | `DEMO_GUIDE.md`, `scripts/demo-full-product.mjs` (isolated + `--live`), `scripts/demo-reset.mjs`; verified on live Docker |
+| Phase 0 — Foundations (PR #1) | **DONE (merged `7a8fe38`)** | Fastify HTTP, `node-pg-migrate` (`001`–`004`), `ngk_live_*` HMAC keys, O(1) `session_events`, streaming audit verify, Redis policy sync, Prometheus `/metrics`, `docs/PERFORMANCE.md` |
+| Phase 1 — Multi-Tenant SaaS Core | **DONE (branch `phase1/multi-tenant-core`)** | Reversible `005_multi_tenant_core.js`, `FORCE RLS` on 12 tables, `withTenant()`, `tenants`/`workspaces`/`users`/`memberships`/`user_sessions`, cookie+CSRF auth, RBAC matrix, tenant MCP registry, per-tenant `audit_chain_heads`, Redis `TIME` Lua; `64/64` unit + `15/15` live PG16/Redis7 tests |
 
 ## Git Branches & Key Commits
 

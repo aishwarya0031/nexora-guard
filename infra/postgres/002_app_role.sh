@@ -125,6 +125,65 @@ BEGIN
     REVOKE ALL ON TABLE policy_versions FROM PUBLIC, "${APP_USER}";
     GRANT SELECT, INSERT, UPDATE ON TABLE policy_versions TO "${APP_USER}";
   END IF;
+  IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'tenants') THEN
+    REVOKE ALL ON TABLE tenants FROM PUBLIC, "${APP_USER}";
+    GRANT SELECT, INSERT ON TABLE tenants TO "${APP_USER}";
+    GRANT UPDATE (name, plan, status, settings, updated_at) ON TABLE tenants TO "${APP_USER}";
+  END IF;
+  IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'workspaces') THEN
+    REVOKE ALL ON TABLE workspaces FROM PUBLIC, "${APP_USER}";
+    GRANT SELECT, INSERT ON TABLE workspaces TO "${APP_USER}";
+    GRANT UPDATE (name, description, updated_at) ON TABLE workspaces TO "${APP_USER}";
+  END IF;
+  IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'users') THEN
+    REVOKE ALL ON TABLE users FROM PUBLIC, "${APP_USER}";
+    GRANT SELECT, INSERT ON TABLE users TO "${APP_USER}";
+    GRANT UPDATE (name, password_hash, status, updated_at) ON TABLE users TO "${APP_USER}";
+  END IF;
+  IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'memberships') THEN
+    REVOKE ALL ON TABLE memberships FROM PUBLIC, "${APP_USER}";
+    GRANT SELECT, INSERT, DELETE ON TABLE memberships TO "${APP_USER}";
+    GRANT UPDATE (role, updated_at) ON TABLE memberships TO "${APP_USER}";
+  END IF;
+  IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'user_sessions') THEN
+    REVOKE ALL ON TABLE user_sessions FROM PUBLIC, "${APP_USER}";
+    GRANT SELECT, INSERT ON TABLE user_sessions TO "${APP_USER}";
+    GRANT UPDATE (tenant_id, revoked_at, last_seen_at) ON TABLE user_sessions TO "${APP_USER}";
+  END IF;
+  IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'upstream_servers') THEN
+    REVOKE ALL ON TABLE upstream_servers FROM PUBLIC, "${APP_USER}";
+    GRANT SELECT, INSERT, DELETE ON TABLE upstream_servers TO "${APP_USER}";
+    GRANT UPDATE (workspace_id, transport, command, args, url, config, status, updated_at) ON TABLE upstream_servers TO "${APP_USER}";
+  END IF;
+  IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'upstream_tools') THEN
+    REVOKE ALL ON TABLE upstream_tools FROM PUBLIC, "${APP_USER}";
+    GRANT SELECT, INSERT, DELETE ON TABLE upstream_tools TO "${APP_USER}";
+    GRANT UPDATE (description, input_schema, schema_hash, status, updated_at) ON TABLE upstream_tools TO "${APP_USER}";
+  END IF;
+  IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'audit_chain_heads') THEN
+    REVOKE ALL ON TABLE audit_chain_heads FROM PUBLIC, "${APP_USER}";
+    GRANT SELECT, INSERT, UPDATE ON TABLE audit_chain_heads TO "${APP_USER}";
+  END IF;
+  IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'audit_checkpoints') THEN
+    REVOKE ALL ON TABLE audit_checkpoints FROM PUBLIC, "${APP_USER}";
+    GRANT SELECT, INSERT ON TABLE audit_checkpoints TO "${APP_USER}";
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_proc WHERE proname = 'lookup_agent_by_key_prefix') THEN
+    REVOKE ALL ON FUNCTION lookup_agent_by_key_prefix(TEXT) FROM PUBLIC;
+    GRANT EXECUTE ON FUNCTION lookup_agent_by_key_prefix(TEXT) TO "${APP_USER}";
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_proc WHERE proname = 'lookup_agent_by_legacy_token_hash') THEN
+    REVOKE ALL ON FUNCTION lookup_agent_by_legacy_token_hash(TEXT) FROM PUBLIC;
+    GRANT EXECUTE ON FUNCTION lookup_agent_by_legacy_token_hash(TEXT) TO "${APP_USER}";
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_proc WHERE proname = 'has_any_registered_agents') THEN
+    REVOKE ALL ON FUNCTION has_any_registered_agents() FROM PUBLIC;
+    GRANT EXECUTE ON FUNCTION has_any_registered_agents() TO "${APP_USER}";
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_proc WHERE proname = 'is_agent_registered_in_tenant') THEN
+    REVOKE ALL ON FUNCTION is_agent_registered_in_tenant(UUID, TEXT) FROM PUBLIC;
+    GRANT EXECUTE ON FUNCTION is_agent_registered_in_tenant(UUID, TEXT) TO "${APP_USER}";
+  END IF;
 END
 \$\$;
 SQL

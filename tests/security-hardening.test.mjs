@@ -382,41 +382,58 @@ test('ApprovalInbox.resolve refuses empty reviewer identity', () => {
 test('PostgresAuditStore contract: advisory lock, hash chain, list, and allOrdered (mocked pg)', async () => {
   /** @type {any[]} */
   const rows = [];
+  const heads = new Map();
   const executedSql = [];
 
   const mockClient = {
     async query(sql, params = []) {
       executedSql.push(sql);
       if (sql === 'BEGIN' || sql === 'COMMIT' || sql === 'ROLLBACK') return { rows: [] };
+      if (sql.includes('set_config')) return { rows: [] };
       if (sql.includes('pg_advisory_xact_lock')) return { rows: [] };
+      if (sql.includes('INSERT INTO audit_chain_heads')) {
+        if (!heads.has(params[0])) heads.set(params[0], { seq: 0, head_hash: params[1] });
+        return { rows: [] };
+      }
+      if (sql.includes('FROM audit_chain_heads')) {
+        const h = heads.get(params[0]) || { seq: 0, head_hash: '0'.repeat(64) };
+        return { rows: [h] };
+      }
+      if (sql.includes('UPDATE audit_chain_heads')) {
+        heads.set(params[0], { seq: params[1], head_hash: params[2] });
+        return { rows: [] };
+      }
       if (sql.includes('ORDER BY seq DESC LIMIT 1')) {
         return { rows: rows.length > 0 ? [rows[rows.length - 1]] : [] };
       }
       if (sql.startsWith('INSERT INTO audit_logs')) {
         rows.push({
-          id: params[0],
-          seq: params[1],
-          timestamp: new Date(params[2]),
-          session_id: params[3],
-          agent_id: params[4],
-          server_id: params[5],
-          tool_name: params[6],
-          args_hash: params[7],
-          args_redacted: JSON.parse(params[8]),
-          decision: params[9],
-          risk_level: params[10],
-          reason: params[11],
-          latency_ms: params[12],
-          approval_id: params[13],
-          guardrail_flags: JSON.parse(params[14]),
-          redactions: JSON.parse(params[15]),
-          result_summary: params[16],
-          metadata: JSON.parse(params[17]),
-          prev_hash: params[18],
-          entry_hash: params[19],
+          tenant_id: params[0],
+          id: params[1],
+          seq: params[2],
+          timestamp: new Date(params[3]),
+          session_id: params[4],
+          agent_id: params[5],
+          server_id: params[6],
+          tool_name: params[7],
+          args_hash: params[8],
+          args_redacted: JSON.parse(params[9]),
+          decision: params[10],
+          risk_level: params[11],
+          reason: params[12],
+          latency_ms: params[13],
+          approval_id: params[14],
+          guardrail_flags: JSON.parse(params[15]),
+          redactions: JSON.parse(params[16]),
+          result_summary: params[17],
+          metadata: JSON.parse(params[18]),
+          prev_hash: params[19],
+          entry_hash: params[20],
         });
         return { rows: [] };
       }
+      if (sql.includes('ORDER BY seq ASC')) return { rows: [...rows] };
+      if (sql.includes('ORDER BY seq DESC')) return { rows: [...rows].reverse() };
       throw new Error(`Unexpected client SQL: ${sql}`);
     },
     release() {},
@@ -476,7 +493,8 @@ test('PostgresAuditStore contract: advisory lock, hash chain, list, and allOrder
   const ordered = await store.allOrdered();
   assert.equal(ordered.length, 2);
   assert.equal(verifyAuditChain(ordered).valid, true);
-  assert.ok(executedSql.some((s) => s.includes('pg_advisory_xact_lock')));
+  assert.ok(executedSql.some((s) => s.includes('audit_chain_heads') && s.includes('FOR UPDATE')));
+  assert.ok(executedSql.some((s) => s.includes("set_config('app.tenant_id'")));
 });
 
 test('PostgresApprovalInbox contract: atomic resolve & single-use consume (mocked pg)', async () => {
@@ -486,22 +504,23 @@ test('PostgresApprovalInbox contract: atomic resolve & single-use consume (mocke
     async query(sql, params = []) {
       if (sql.startsWith('INSERT INTO approvals')) {
         const row = {
-          id: params[0],
+          tenant_id: params[0],
+          id: params[1],
           status: 'pending',
-          created_at: new Date(params[1]),
-          expires_at: new Date(params[2]),
+          created_at: new Date(params[2]),
+          expires_at: new Date(params[3]),
           resolved_at: null,
           resolved_by: null,
           resolution_note: null,
-          session_id: params[3],
-          agent_id: params[4],
-          server_id: params[5],
-          tool_name: params[6],
-          args_hash: params[7],
-          args_redacted: JSON.parse(params[8]),
-          risk_level: params[9],
-          reason: params[10],
-          guardrail_flags: JSON.parse(params[11]),
+          session_id: params[4],
+          agent_id: params[5],
+          server_id: params[6],
+          tool_name: params[7],
+          args_hash: params[8],
+          args_redacted: JSON.parse(params[9]),
+          risk_level: params[10],
+          reason: params[11],
+          guardrail_flags: JSON.parse(params[12]),
         };
         table.set(row.id, row);
         return { rows: [row] };

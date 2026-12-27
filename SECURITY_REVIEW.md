@@ -34,11 +34,12 @@
 
 ## 3. Automated Security Checks
 
-- `npm test`: **62 / 62 passed** (includes Phase 0 Fastify `/healthz`, `/readyz`, `/metrics`, `X-Request-Id`, `zod`, empty JSON body tests).
-- `LIVE_INFRA_TEST=1 node --test tests/integration/live-infra.test.mjs`: **9 / 9 passed** against real disposable PostgreSQL `16.16` (`nexora_app`) + Redis `7.4.12` (50 concurrent audit appends + streaming verify, 20-way double-approval race, 10-way cross-agent session ownership race, 25-way Redis limiter atomicity, 2,000-event O(1) `session_events` scaling, two-replica policy sync in `27.6 ms`, two-replica `ngk_live_*` auth invalidation, and `nexora_app` destructive SQL blocks).
+- `npm test`: **64 / 64 passed** (includes Phase 0 Fastify tests + Phase 1 auth cookie, CSRF, cross-tenant isolation, RBAC matrix, and last-owner tests).
+- `LIVE_INFRA_TEST=1 node --test tests/integration/live-infra.test.mjs tests/integration/phase1-rls-live.test.mjs`: **15 / 15 passed** against real disposable PostgreSQL `16.16` (`nexora_app`, `NOBYPASSRLS`) + Redis `7.4.12` (including `FORCE RLS` returning 0 rows when `app.tenant_id` is unset, `WITH CHECK` RLS insert rejections, identical `agent_id`/`session_id`/`server_id` isolation across tenants, concurrent per-tenant `audit_chain_heads` verification, Redis `TIME` Lua rate limiting, and `nexora_app` destructive SQL blocks).
+- Migration `005_multi_tenant_core.js`: verified `up 4` → `002_app_role.sh` → `up 005` → `up` (idempotent) → `down 1` → `up 005` → `002_app_role.sh`.
 - `npm run eval`: **30 / 30** attack cases in starter self-written in-process set, **0 / 15** benign wrongly blocked (heuristic baseline — Phase 2 expands to 300+300).
 - `npm run eval:replay`: **3 / 3** deliberate regressions caught.
-- `node scripts/secret-scan.mjs`: **0** unallowlisted secrets across `88` files.
+- `node scripts/secret-scan.mjs`: **0** unallowlisted secrets across `96` files.
 - **Known dependency advisory (open):** `npm audit --omit=dev` in `apps/gateway` reports **1 high-severity advisory** on `zod <4.6.6` (`GHSA-mrhx-c7xc-m3w5`, constrained-collection memory exhaustion). Upgrading `zod` to v4 is a breaking change for `@modelcontextprotocol/sdk` peer deps and is tracked for upgrade verification before Phase 4's strict audit gate.
 
 ## 4. Remaining Risks & Limitations

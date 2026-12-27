@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { RegistryError } from './agents.mjs';
+import { DEFAULT_TENANT_ID, assertValidTenantId, withTenant } from './tenant-db.mjs';
 
 const SAFE_PATTERN_RE = /^[a-zA-Z0-9][a-zA-Z0-9._*-]{0,63}$|^\*$/;
 const VALID_ACTIONS = new Set(['allow', 'require_approval', 'deny']);
@@ -130,6 +131,7 @@ function validateNewRuleInput(input) {
  */
 export function toEngineRule(rec) {
   return {
+    ...(rec.tenantId ? { tenantId: rec.tenantId } : {}),
     server: rec.server,
     tool: rec.tool,
     ...(rec.agentId ? { agents: [rec.agentId] } : {}),
@@ -157,6 +159,7 @@ function mapPgRuleRow(row) {
       : null;
   return {
     id: String(row.id),
+    tenantId: row.tenant_id ? String(row.tenant_id) : DEFAULT_TENANT_ID,
     agentId: typeof row.agent_id === 'string' && row.agent_id.trim() ? row.agent_id.trim() : null,
     server: String(row.server_pattern),
     tool: String(row.tool_pattern),
@@ -208,12 +211,14 @@ export class InMemoryPolicyStore {
   /**
    * @param {Record<string, unknown>} input
    * @param {string} actorId
+   * @param {{ tenantId?: string }} [options]
    */
-  async create(input, actorId) {
+  async create(input, actorId, options = {}) {
     const validated = validateNewRuleInput(input);
     const now = new Date().toISOString();
     const rec = {
       id: `pol_${crypto.randomUUID()}`,
+      tenantId: String(options.tenantId || input.tenantId || DEFAULT_TENANT_ID),
       ...validated,
       enabled: true,
       createdBy: actorId,
@@ -311,8 +316,9 @@ export class PostgresPolicyStore {
     this.pool = pool;
   }
 
-  /** @param {{ agentId?: string; includeDisabled?: boolean }} [filters] */
+  /** @param {{ agentId?: string; includeDisabled?: boolean; tenantId?: string }} [filters] */
   async list(filters = {}) {
+    const tenantId = assertValidTenantId(filters.tenantId || DEFAULT_TENANT_ID);
     const clauses = [];
     /** @type {unknown[]} */
     const params = [];
@@ -322,16 +328,21 @@ export class PostgresPolicyStore {
       clauses.push(`agent_id = $${params.length}`);
     }
     const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
-    const res = await this.pool.query(
-      `SELECT * FROM policy_rules ${where} ORDER BY priority ASC, created_at ASC`,
-      params
+    const res = await withTenant(this.pool, tenantId, (client) =>
+      client.query(
+        `SELECT * FROM policy_rules ${where} ORDER BY priority ASC, created_at ASC`,
+        params
+      )
     );
     return res.rows.map(mapPgRuleRow);
   }
 
-  /** @param {string} id */
-  async get(id) {
-    const res = await this.pool.query('SELECT * FROM policy_rules WHERE id = $1', [id]);
+  /** @param {string} id @param {{ tenantId?: string }} [options] */
+  async get(id, options = {}) {
+    const tenantId = assertValidTenantId(options.tenantId || DEFAULT_TENANT_ID);
+    const res = await withTenant(this.pool, tenantId, (client) =>
+      client.query('SELECT * FROM policy_rules WHERE id = $1', [id])
+    );
     if (res.rows.length === 0) return null;
     return mapPgRuleRow(res.rows[0]);
   }
@@ -364,37 +375,42 @@ export class PostgresPolicyStore {
   /**
    * @param {Record<string, unknown>} input
    * @param {string} actorId
+   * @param {{ tenantId?: string }} [options]
    */
-  async create(input, actorId) {
+  async create(input, actorId, options = {}) {
     const v = validateNewRuleInput(input);
+    const tenantId = assertValidTenantId(String(options.tenantId || input.tenantId || DEFAULT_TENANT_ID));
     const id = `pol_${crypto.randomUUID()}`;
     const now = new Date().toISOString();
-    const res = await this.pool.query(
-      `INSERT INTO policy_rules (
-        id, agent_id, server_pattern, tool_pattern, action, risk_level, reason,
-        rate_limit_max, rate_limit_window_seconds,
-        redact_output, scan_output_for_injection, quarantine_on_high_injection,
-        enabled, priority, created_by, updated_by, created_at, updated_at
-      ) VALUES (
-        $1, $2, $3, $4, $5, $6, $7,
-        $8, $9,
-        TRUE, TRUE, TRUE,
-        TRUE, $10, $11, $11, $12, $12
-      ) RETURNING *`,
-      [
-        id,
-        v.agentId,
-        v.server,
-        v.tool,
-        v.action,
-        v.riskLevel,
-        v.reason,
-        v.rateLimit ? v.rateLimit.maxRequests : null,
-        v.rateLimit ? v.rateLimit.windowSeconds : null,
-        v.priority,
-        actorId,
-        now,
-      ]
+    const res = await withTenant(this.pool, tenantId, (client) =>
+      client.query(
+        `INSERT INTO policy_rules (
+          tenant_id, id, agent_id, server_pattern, tool_pattern, action, risk_level, reason,
+          rate_limit_max, rate_limit_window_seconds,
+          redact_output, scan_output_for_injection, quarantine_on_high_injection,
+          enabled, priority, created_by, updated_by, created_at, updated_at
+        ) VALUES (
+          $1, $2, $3, $4, $5, $6, $7, $8,
+          $9, $10,
+          TRUE, TRUE, TRUE,
+          TRUE, $11, $12, $12, $13, $13
+        ) RETURNING *`,
+        [
+          tenantId,
+          id,
+          v.agentId,
+          v.server,
+          v.tool,
+          v.action,
+          v.riskLevel,
+          v.reason,
+          v.rateLimit ? v.rateLimit.maxRequests : null,
+          v.rateLimit ? v.rateLimit.windowSeconds : null,
+          v.priority,
+          actorId,
+          now,
+        ]
+      )
     );
     const rule = mapPgRuleRow(res.rows[0]);
     await this._bumpVersion(this.pool, actorId).catch(() => {});
@@ -467,9 +483,9 @@ export class PostgresPolicyStore {
       sets.push(`priority = $${params.length}`);
     }
 
-    const res = await this.pool.query(
-      `UPDATE policy_rules SET ${sets.join(', ')} WHERE id = $1 RETURNING *`,
-      params
+    const tenantId = assertValidTenantId(String(patch.tenantId || DEFAULT_TENANT_ID));
+    const res = await withTenant(this.pool, tenantId, (client) =>
+      client.query(`UPDATE policy_rules SET ${sets.join(', ')} WHERE id = $1 RETURNING *`, params)
     );
     if (res.rows.length === 0) {
       throw new RegistryError(`Policy rule '${id}' not found`, 404, 'RULE_NOT_FOUND');
@@ -483,13 +499,15 @@ export class PostgresPolicyStore {
    * Soft-revokes a policy rule (`enabled = false`).
    * @param {string} id
    * @param {string} actorId
+   * @param {{ tenantId?: string }} [options]
    */
-  async revoke(id, actorId) {
-    return this.update(id, { enabled: false }, actorId);
+  async revoke(id, actorId, options = {}) {
+    return this.update(id, { enabled: false, tenantId: options.tenantId }, actorId);
   }
 
-  async listEnabledEngineRules() {
-    const active = await this.list({ includeDisabled: false });
+  /** @param {{ tenantId?: string }} [options] */
+  async listEnabledEngineRules(options = {}) {
+    const active = await this.list({ includeDisabled: false, tenantId: options.tenantId });
     return active.map(toEngineRule);
   }
 }

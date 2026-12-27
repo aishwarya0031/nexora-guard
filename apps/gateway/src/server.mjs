@@ -192,6 +192,7 @@ async function startServer() {
     upstreamManager,
     agentRegistry: stores.agentRegistry,
     policyStore: stores.policyStore,
+    tenantStore: stores.tenantStore,
     policySync,
     pgPool: stores.pgPool,
     rateLimiter: stores.rateLimiter,

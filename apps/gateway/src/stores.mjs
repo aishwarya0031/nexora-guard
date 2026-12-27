@@ -4,6 +4,7 @@ import { InMemoryRateLimiter, RedisRateLimiter } from './rate-limiter.mjs';
 import { PostgresSessionRecorder, SessionRecorder } from './replay.mjs';
 import { InMemoryAgentRegistry, PostgresAgentRegistry } from './agents.mjs';
 import { InMemoryPolicyStore, PostgresPolicyStore } from './policy-store.mjs';
+import { InMemoryTenantStore, PostgresTenantStore } from './tenancy.mjs';
 
 /**
  * Initializes runtime persistence and rate-limiting backends from config.
@@ -33,6 +34,8 @@ export async function createRuntimeStores(config, overrides = {}) {
   let agentRegistry;
   /** @type {InMemoryPolicyStore | PostgresPolicyStore} */
   let policyStore;
+  /** @type {InMemoryTenantStore | PostgresTenantStore} */
+  let tenantStore;
 
   let auditBackend = 'in_memory';
   let approvalBackend = 'in_memory';
@@ -40,6 +43,7 @@ export async function createRuntimeStores(config, overrides = {}) {
   let sessionTraceBackend = 'in_memory';
   let agentRegistryBackend = 'in_memory';
   let policyStoreBackend = 'in_memory';
+  let tenantStoreBackend = 'in_memory';
 
   try {
     if (config.databaseUrl) {
@@ -69,12 +73,14 @@ export async function createRuntimeStores(config, overrides = {}) {
       sessionRecorder = new PostgresSessionRecorder(pgPool);
       agentRegistry = new PostgresAgentRegistry(pgPool, { apiKeyPepper: config.apiKeyPepper || '' });
       policyStore = new PostgresPolicyStore(pgPool);
+      tenantStore = new PostgresTenantStore(pgPool);
       await auditStore.ping();
       auditBackend = 'postgres';
       approvalBackend = 'postgres';
       sessionTraceBackend = 'postgres';
       agentRegistryBackend = 'postgres';
       policyStoreBackend = 'postgres';
+      tenantStoreBackend = 'postgres';
     } else if (config.requirePersistence) {
       throw new Error('DATABASE_URL is required in persistent/production mode');
     } else {
@@ -86,6 +92,7 @@ export async function createRuntimeStores(config, overrides = {}) {
       sessionRecorder = new SessionRecorder();
       agentRegistry = new InMemoryAgentRegistry();
       policyStore = new InMemoryPolicyStore();
+      tenantStore = new InMemoryTenantStore();
     }
 
     if (config.redisUrl) {
@@ -156,6 +163,7 @@ export async function createRuntimeStores(config, overrides = {}) {
     sessionRecorder,
     agentRegistry,
     policyStore,
+    tenantStore,
     backends: {
       auditStore: auditBackend,
       approvalInbox: approvalBackend,
@@ -163,6 +171,7 @@ export async function createRuntimeStores(config, overrides = {}) {
       sessionRecorder: sessionTraceBackend,
       agentRegistry: agentRegistryBackend,
       policyStore: policyStoreBackend,
+      tenantStore: tenantStoreBackend,
     },
     close,
   };

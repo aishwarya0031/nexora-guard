@@ -7,10 +7,13 @@ import { McpUpstreamError } from '../mcp-client.mjs';
 import { SessionOwnershipError } from '../replay.mjs';
 import { InMemoryAgentRegistry, RegistryError } from '../agents.mjs';
 import { InMemoryPolicyStore } from '../policy-store.mjs';
+import { InMemoryTenantStore, TenancyError } from '../tenancy.mjs';
 import { HttpError } from './auth-helpers.mjs';
 import { createLogger } from './logger.mjs';
 import { createMetricsRegistry } from './metrics.mjs';
 import { registerHealthRoutes } from './routes/health.mjs';
+import { registerAuthRoutes } from './routes/auth.mjs';
+import { registerTenantRoutes } from './routes/tenants.mjs';
 import { registerMcpRoutes } from './routes/mcp.mjs';
 import { registerAdminRoutes } from './routes/admin.mjs';
 
@@ -38,6 +41,7 @@ export function createFastifyApp(deps) {
     upstreamManager = null,
     agentRegistry = new InMemoryAgentRegistry(),
     policyStore = new InMemoryPolicyStore(),
+    tenantStore = new InMemoryTenantStore(),
     policySync = null,
     pgPool = null,
     rateLimiter = gateway?.rateLimiter,
@@ -48,6 +52,7 @@ export function createFastifyApp(deps) {
       sessionRecorder: 'in_memory',
       agentRegistry: 'in_memory',
       policyStore: 'in_memory',
+      tenantStore: 'in_memory',
     },
     logger = createLogger({ enabled: config.nodeEnv !== 'test' && config.nodeEnv !== 'demo' }),
     metrics: providedMetrics = null,
@@ -123,8 +128,9 @@ export function createFastifyApp(deps) {
       return cb(null, false);
     },
     methods: ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization', 'X-Request-Id'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'X-Request-Id', 'X-CSRF-Token', 'X-Tenant-Id'],
     exposedHeaders: ['X-Request-Id'],
+    credentials: true,
   });
 
   app.setErrorHandler((err, _req, reply) => {
@@ -134,7 +140,8 @@ export function createFastifyApp(deps) {
       err instanceof ApprovalError ||
       err instanceof McpUpstreamError ||
       err instanceof SessionOwnershipError ||
-      err instanceof RegistryError
+      err instanceof RegistryError ||
+      err instanceof TenancyError
     ) {
       return reply.code(err.statusCode).send({ error: err.message });
     }
@@ -169,6 +176,7 @@ export function createFastifyApp(deps) {
     upstreamManager,
     agentRegistry,
     policyStore,
+    tenantStore,
     policySync,
     rateLimiter,
     backends,
@@ -177,6 +185,8 @@ export function createFastifyApp(deps) {
 
   app.register(async (instance) => {
     await registerHealthRoutes(instance, ctx);
+    await registerAuthRoutes(instance, ctx);
+    await registerTenantRoutes(instance, ctx);
     await registerMcpRoutes(instance, ctx);
     instance.register(async (adminScope) => {
       await registerAdminRoutes(adminScope, ctx);
