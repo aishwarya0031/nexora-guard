@@ -4,20 +4,23 @@ import React, { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '@/lib/api';
 import type { AuditEntry } from '@/lib/types';
-import { decisionTone, formatRelative } from '@/lib/utils';
+import { decisionTone, formatRelative, timeRangeToSince } from '@/lib/utils';
 import { Badge, Card, Input, Skeleton } from '@/components/ui/primitives';
 import { useAppSession } from '@/components/app/AppContext';
 
 export default function ActivityPage() {
-  const { liveEvents, streamStatus } = useAppSession();
+  const { session, liveEvents, streamStatus, timeRange } = useAppSession();
+  const activeTenantId = session.activeTenant?.id ?? '';
+  const sinceIso = useMemo(() => timeRangeToSince(timeRange), [timeRange]);
   const [decisionFilter, setDecisionFilter] = useState('');
   const [search, setSearch] = useState('');
 
   const { data, isLoading, error } = useQuery({
-    queryKey: ['audit', 200, decisionFilter],
+    queryKey: ['audit', activeTenantId, 200, decisionFilter, timeRange],
     queryFn: () => {
       const qs = new URLSearchParams({ limit: '200' });
       if (decisionFilter) qs.set('decision', decisionFilter);
+      if (sinceIso) qs.set('since', sinceIso);
       return api<{ entries: AuditEntry[] }>(`/api/audit?${qs.toString()}`);
     },
     refetchInterval: 15_000,

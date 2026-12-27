@@ -16,12 +16,40 @@ export function formatRelative(iso: string | null | undefined): string {
   return new Date(ts).toLocaleDateString();
 }
 
-export function decisionTone(decision: string): 'allow' | 'review' | 'block' {
-  if (decision === 'allowed' || decision === 'approved' || decision === 'approved_and_executed') {
+const ADMIN_AUDIT_DECISIONS = new Set([
+  'agent_registered',
+  'agent_updated',
+  'agent_enabled',
+  'agent_disabled',
+  'agent_token_rotated',
+  'agent_token_revoked',
+  'policy_rule_created',
+  'policy_rule_updated',
+  'policy_rule_revoked',
+  'approval_granted',
+  'approval_rejected',
+]);
+
+export function isAdminAuditDecision(decision: string): boolean {
+  return ADMIN_AUDIT_DECISIONS.has(decision);
+}
+
+export function decisionTone(decision: string): 'allow' | 'review' | 'block' | 'muted' {
+  if (ADMIN_AUDIT_DECISIONS.has(decision)) return 'muted';
+  if (decision === 'allowed' || decision === 'approved' || decision === 'approved_and_executed' || decision === 'pinned') {
     return 'allow';
   }
   if (decision === 'pending_approval' || decision === 'pending' || decision === 'needs_review') {
     return 'review';
   }
   return 'block';
+}
+
+export function timeRangeToSince(range: '15m' | '1h' | '24h' | '7d' | 'all'): string | undefined {
+  const now = Date.now();
+  if (range === '15m') return new Date(now - 15 * 60_000).toISOString();
+  if (range === '1h') return new Date(now - 60 * 60_000).toISOString();
+  if (range === '24h') return new Date(now - 24 * 60 * 60_000).toISOString();
+  if (range === '7d') return new Date(now - 7 * 24 * 60 * 60_000).toISOString();
+  return undefined;
 }

@@ -760,11 +760,7 @@ export class PostgresTenantStore {
   /** @param {string} userId */
   async listTenantsForUser(userId) {
     const res = await this.pool.query(
-      `SELECT t.*, m.role
-       FROM tenants t
-       JOIN memberships m ON m.tenant_id = t.id
-       WHERE m.user_id = $1
-       ORDER BY t.created_at ASC`,
+      `SELECT * FROM list_tenants_for_user($1::uuid)`,
       [userId]
     );
     return res.rows.map((r) => ({ ...mapTenant(r), role: String(r.role) }));

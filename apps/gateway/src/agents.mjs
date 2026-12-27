@@ -186,12 +186,12 @@ export function toPublicAgent(row, source = 'registry') {
  * Constant-time lookup of a candidate plaintext token against internal agent records.
  * Scans every entry without early exit to avoid leaking position/existence via timing.
  * @param {string} token
- * @param {Array<{ agentId: string; status: 'active' | 'disabled'; tokenHash: string | null }>} records
+ * @param {Array<{ agentId: string; status: 'active' | 'disabled'; tokenHash: string | null; tenantId?: string }>} records
  */
 function matchAgentByTokenConstantTime(token, records) {
   if (!token || records.length === 0) return null;
   const candidateDigest = sha256Digest(token);
-  /** @type {{ agentId: string; status: 'active' | 'disabled' } | null} */
+  /** @type {{ agentId: string; status: 'active' | 'disabled'; tenantId?: string } | null} */
   let matched = null;
   for (const rec of records) {
     if (!rec.tokenHash || !SHA256_HEX_RE.test(rec.tokenHash)) continue;
@@ -200,7 +200,7 @@ function matchAgentByTokenConstantTime(token, records) {
       storedDigest.length === candidateDigest.length &&
       crypto.timingSafeEqual(candidateDigest, storedDigest)
     ) {
-      matched = { agentId: rec.agentId, status: rec.status };
+      matched = { agentId: rec.agentId, status: rec.status, tenantId: rec.tenantId };
     }
   }
   if (!matched || matched.status !== 'active') return null;
@@ -208,6 +208,7 @@ function matchAgentByTokenConstantTime(token, records) {
     id: matched.agentId,
     role: /** @type {'agent'} */ ('agent'),
     authMethod: /** @type {'registry_token'} */ ('registry_token'),
+    ...(matched.tenantId ? { tenantId: matched.tenantId } : {}),
   };
 }
 
@@ -217,7 +218,7 @@ function matchAgentByTokenConstantTime(token, records) {
  */
 export class InMemoryAgentRegistry {
   constructor() {
-    /** @type {Map<string, { agentId: string; displayName: string; description: string; status: 'active' | 'disabled'; tokenHash: string | null; tokenVersion: number; tokenRotatedAt: string | null; createdAt: string; updatedAt: string }>} */
+    /** @type {Map<string, { agentId: string; tenantId?: string; displayName: string; description: string; status: 'active' | 'disabled'; tokenHash: string | null; tokenVersion: number; tokenRotatedAt: string | null; createdAt: string; updatedAt: string }>} */
     this.agents = new Map();
   }
 
@@ -243,7 +244,7 @@ export class InMemoryAgentRegistry {
   }
 
   /**
-   * @param {{ agentId: string; displayName: string; description?: string }} input
+   * @param {{ agentId: string; displayName: string; description?: string; tenantId?: string }} input
    */
   async create(input) {
     const agentId = assertValidAgentId(input?.agentId);
@@ -258,6 +259,7 @@ export class InMemoryAgentRegistry {
     const now = new Date().toISOString();
     const record = {
       agentId,
+      tenantId: input?.tenantId || DEFAULT_TENANT_ID,
       displayName,
       description,
       status: /** @type {'active'} */ ('active'),

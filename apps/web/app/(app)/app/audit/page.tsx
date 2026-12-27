@@ -1,11 +1,11 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Download, FileCheck2, ShieldAlert, ShieldCheck } from 'lucide-react';
 import { api, ApiError } from '@/lib/api';
 import type { AuditEntry, CheckpointRecord } from '@/lib/types';
-import { decisionTone, formatRelative } from '@/lib/utils';
+import { decisionTone, formatRelative, timeRangeToSince } from '@/lib/utils';
 import { Badge, Button, Card, Skeleton } from '@/components/ui/primitives';
 import { useToast } from '@/components/Providers';
 import { useAppSession } from '@/components/app/AppContext';
@@ -13,7 +13,9 @@ import { useAppSession } from '@/components/app/AppContext';
 export default function AuditPage() {
   const queryClient = useQueryClient();
   const { pushToast } = useToast();
-  const { session } = useAppSession();
+  const { session, timeRange } = useAppSession();
+  const activeTenantId = session.activeTenant?.id ?? '';
+  const sinceIso = useMemo(() => timeRangeToSince(timeRange), [timeRange]);
   const isAdmin = ['owner', 'admin'].includes(session.user.role);
   const [verifyResult, setVerifyResult] = useState<{
     valid: boolean;
@@ -23,12 +25,16 @@ export default function AuditPage() {
   } | null>(null);
 
   const { data: auditData, isLoading } = useQuery({
-    queryKey: ['audit', 200],
-    queryFn: () => api<{ entries: AuditEntry[] }>('/api/audit?limit=200'),
+    queryKey: ['audit', activeTenantId, 200, timeRange],
+    queryFn: () => {
+      const qs = new URLSearchParams({ limit: '200' });
+      if (sinceIso) qs.set('since', sinceIso);
+      return api<{ entries: AuditEntry[] }>(`/api/audit?${qs.toString()}`);
+    },
   });
 
   const { data: checkpointsData } = useQuery({
-    queryKey: ['audit-checkpoints'],
+    queryKey: ['audit-checkpoints', activeTenantId],
     queryFn: () => api<{ checkpoints: CheckpointRecord[] }>('/api/audit/checkpoints?limit=20'),
   });
 
@@ -127,7 +133,7 @@ export default function AuditPage() {
                 <span className="font-mono text-muted">{formatRelative(latestCheckpoint.createdAt)}</span>
               </div>
               <div className="font-mono text-[11px] text-muted truncate">
-                key: {latestCheckpoint.keyId || '—'} · root: {latestCheckpoint.merkleRoot || latestCheckpoint.lastHash || '—'}
+                key: {latestCheckpoint.signerKeyId || latestCheckpoint.keyId || '—'} · seq: {latestCheckpoint.seq ?? '—'} · head: {latestCheckpoint.headHash || latestCheckpoint.merkleRoot || latestCheckpoint.lastHash || '—'}
               </div>
             </div>
           ) : (
@@ -153,20 +159,28 @@ export default function AuditPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-line/60">
-                {(auditData?.entries ?? []).map((e) => (
-                  <tr key={e.id} className="hover:bg-bg/40">
-                    <td className="px-3 py-2 font-mono text-muted">{e.seq}</td>
-                    <td className="px-3 py-2 font-mono text-muted whitespace-nowrap">{formatRelative(e.timestamp)}</td>
-                    <td className="px-3 py-2 font-mono text-ink whitespace-nowrap">{e.agentId}</td>
-                    <td className="px-3 py-2 font-mono whitespace-nowrap">{e.serverId}.{e.toolName}</td>
-                    <td className="px-3 py-2 whitespace-nowrap">
-                      <Badge tone={decisionTone(e.decision)}>{e.decision}</Badge>
-                    </td>
-                    <td className="px-3 py-2 font-mono text-[11px] text-muted truncate max-w-[180px]">
-                      {e.entryHash}
+                {!(auditData?.entries?.length) ? (
+                  <tr>
+                    <td colSpan={6} className="px-3 py-10 text-center text-muted">
+                      No audit entries recorded for this organization yet.
                     </td>
                   </tr>
-                ))}
+                ) : (
+                  auditData.entries.map((e) => (
+                    <tr key={e.id} className="hover:bg-bg/40">
+                      <td className="px-3 py-2 font-mono text-muted">{e.seq}</td>
+                      <td className="px-3 py-2 font-mono text-muted whitespace-nowrap">{formatRelative(e.timestamp)}</td>
+                      <td className="px-3 py-2 font-mono text-ink whitespace-nowrap">{e.agentId}</td>
+                      <td className="px-3 py-2 font-mono whitespace-nowrap">{e.serverId}.{e.toolName}</td>
+                      <td className="px-3 py-2 whitespace-nowrap">
+                        <Badge tone={decisionTone(e.decision)}>{e.decision}</Badge>
+                      </td>
+                      <td className="px-3 py-2 font-mono text-[11px] text-muted truncate max-w-[180px]">
+                        {e.entryHash}
+                      </td>
+                    </tr>
+                  ))
+                )}
               </tbody>
             </table>
           </div>

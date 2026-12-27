@@ -5,6 +5,25 @@ import { hasRole, hashSessionSecret } from '../tenancy.mjs';
 import { DEFAULT_TENANT_ID, assertValidTenantId } from '../tenant-db.mjs';
 
 export const SESSION_COOKIE_NAME = 'ng_session';
+export const CSRF_COOKIE_NAME = 'ng_csrf';
+
+/**
+ * Formats a Set-Cookie header value for the readable same-origin CSRF cookie.
+ * NOTE: Server ALWAYS verifies X-CSRF-Token against the SHA-256 hash stored
+ * in `user_sessions.csrf_token_hash` via `crypto.timingSafeEqual` (never naive cookie equality).
+ * @param {string} token
+ * @param {{ secure?: boolean; maxAgeSeconds?: number }} [opts]
+ */
+export function buildCsrfCookie(token, { secure = false, maxAgeSeconds = 7 * 24 * 60 * 60 } = {}) {
+  const parts = [
+    `${CSRF_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    'Path=/',
+    'SameSite=Lax',
+    `Max-Age=${Math.max(0, Math.floor(maxAgeSeconds))}`,
+  ];
+  if (secure) parts.push('Secure');
+  return parts.join('; ');
+}
 
 export class HttpError extends Error {
   /**

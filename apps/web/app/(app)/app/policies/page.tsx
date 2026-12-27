@@ -106,18 +106,47 @@ export default function PoliciesPage() {
     },
   });
 
-  const applyTemplate = (tpl: PolicyTemplate) => {
-    const first = tpl.rules?.[0];
-    if (!first) return;
-    setServer(first.server);
-    setTool(first.tool);
-    if (first.action === 'allow' || first.action === 'require_approval' || first.action === 'deny') {
-      setAction(first.action);
-    }
-    setRiskLevel(first.riskLevel || 'medium');
-    setReason(first.reason || tpl.name);
-    pushToast(`Loaded rule from "${tpl.name}" template`, 'allow');
-  };
+  const applyFullTemplate = useMutation({
+    mutationFn: async (tpl: PolicyTemplate) => {
+      let applied = 0;
+      let skippedFloor = 0;
+      for (const r of tpl.rules) {
+        try {
+          await api('/api/policies/rules', {
+            method: 'POST',
+            body: JSON.stringify({
+              agentId: agentId.trim() || null,
+              server: r.server,
+              tool: r.tool,
+              action: r.action,
+              riskLevel: r.riskLevel,
+              reason: r.reason || tpl.name,
+            }),
+          });
+          applied += 1;
+        } catch (err) {
+          if (err instanceof ApiError && err.status === 409) {
+            skippedFloor += 1;
+          } else {
+            throw err;
+          }
+        }
+      }
+      return { name: tpl.name, applied, skippedFloor };
+    },
+    onSuccess: ({ name, applied, skippedFloor }) => {
+      queryClient.invalidateQueries({ queryKey: ['policies'] });
+      pushToast(
+        skippedFloor > 0
+          ? `Applied ${applied} rule(s) from "${name}"; ${skippedFloor} kept stricter global floor`
+          : `Applied all ${applied} rule(s) from "${name}"`,
+        'allow'
+      );
+    },
+    onError: (err) => {
+      pushToast(err instanceof ApiError ? err.message : 'Failed to apply template', 'block');
+    },
+  });
 
   return (
     <div className="space-y-6">
@@ -188,15 +217,16 @@ export default function PoliciesPage() {
       {/* Templates */}
       {isAdmin && templatesData?.templates?.length ? (
         <div className="flex flex-wrap items-center gap-2 text-xs">
-          <span className="text-muted">Templates:</span>
+          <span className="text-muted">Apply full template (to agent above or global if blank):</span>
           {templatesData.templates.map((tpl) => (
             <button
               key={tpl.id}
               type="button"
-              onClick={() => applyTemplate(tpl)}
-              className="rounded-full border border-line bg-panel px-2.5 py-1 text-ink hover:border-allow/50 transition-colors"
+              disabled={applyFullTemplate.isPending}
+              onClick={() => applyFullTemplate.mutate(tpl)}
+              className="rounded-full border border-line bg-panel px-2.5 py-1 text-ink hover:border-allow/50 transition-colors disabled:opacity-50"
             >
-              {tpl.name}
+              {tpl.name} ({tpl.rules.length} rules)
             </button>
           ))}
         </div>

@@ -85,11 +85,30 @@ export async function registerAdminRoutes(app, ctx) {
     }
   });
 
+  const parseSinceParam = (raw, reply) => {
+    if (!raw || typeof raw !== 'string') return { ok: true, since: undefined };
+    const trimmed = raw.trim();
+    if (!trimmed) return { ok: true, since: undefined };
+    const ms = Date.parse(trimmed);
+    if (!Number.isFinite(ms)) {
+      reply.code(400).send({ error: 'Invalid since timestamp (expected ISO-8601)' });
+      return { ok: false, since: undefined };
+    }
+    return { ok: true, since: new Date(ms).toISOString() };
+  };
+
   // --- Metrics & System Info (viewer+) ---
   app.get('/api/metrics', async (req, reply) => {
     const admin = await requireAdminAuth(req, reply, authenticator, config, { tenantStore, minRole: 'viewer' });
     if (!admin) return;
-    return gateway.getMetricsSnapshot();
+    const tenantId = admin.tenantId || DEFAULT_TENANT_ID;
+    const q = /** @type {Record<string, string | undefined>} */ (req.query || {});
+    const sinceRes = parseSinceParam(q.since, reply);
+    if (!sinceRes.ok) return;
+    if (typeof auditStore.getMetrics === 'function') {
+      return auditStore.getMetrics({ tenantId, since: sinceRes.since });
+    }
+    return gateway.getMetricsSnapshot(tenantId);
   });
 
   app.get('/api/system/info', async (req, reply) => {
@@ -521,11 +540,14 @@ export async function registerAdminRoutes(app, ctx) {
     if (!admin) return;
     const tenantId = admin.tenantId || DEFAULT_TENANT_ID;
     const q = /** @type {Record<string, string | undefined>} */ (req.query || {});
+    const sinceRes = parseSinceParam(q.since, reply);
+    if (!sinceRes.ok) return;
     const entries = await auditStore.list({
       tenantId,
       limit: Number(q.limit || 100),
       sessionId: q.sessionId || undefined,
       decision: q.decision || undefined,
+      since: sinceRes.since,
     });
     return { entries };
   });

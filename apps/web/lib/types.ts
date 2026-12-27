@@ -213,9 +213,12 @@ export interface ToolPinRecord {
   serverId: string;
   toolName: string;
   status: string;
+  schemaHash?: string;
+  pendingSchemaHash?: string | null;
   pinnedHash?: string;
   currentHash?: string;
   description?: string;
+  pendingDescription?: string | null;
   previousDescription?: string | null;
   approvedBy?: string | null;
   approvedAt?: string | null;
@@ -225,6 +228,9 @@ export interface ToolPinRecord {
 export interface CheckpointRecord {
   id: string;
   tenantId?: string;
+  seq?: number;
+  headHash?: string;
+  signerKeyId?: string;
   seqFrom?: number;
   seqTo?: number;
   entryCount?: number;
@@ -247,14 +253,26 @@ export interface WebhookEndpoint {
 
 export interface WebhookDelivery {
   id: string;
-  endpointId: string;
-  event: string;
+  endpointId?: string;
+  endpoint_id?: string;
+  event?: string;
+  eventType?: string;
+  event_type?: string;
   status: string;
   attempts: number;
+  maxAttempts?: number;
+  max_attempts?: number;
   lastStatusCode?: number | null;
+  last_status_code?: number | null;
   lastError?: string | null;
+  last_error?: string | null;
   nextAttemptAt?: string | null;
-  createdAt: string;
+  nextRetryAt?: string | null;
+  next_retry_at?: string | null;
+  deliveredAt?: string | null;
+  delivered_at?: string | null;
+  createdAt?: string;
+  created_at?: string;
 }
 
 export interface MemberRecord {

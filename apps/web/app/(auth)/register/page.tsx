@@ -157,7 +157,7 @@ export default function RegisterPage() {
 
       <p className="mt-5 text-center text-xs text-muted">
         Already have an account?{' '}
-        <Link href="/login" className="text-allow hover:underline">
+        <Link href="/login" className="text-allow underline underline-offset-2 hover:opacity-85">
           Sign in
         </Link>
       </p>

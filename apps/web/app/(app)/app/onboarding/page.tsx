@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { CheckCircle2, Copy, Play } from 'lucide-react';
@@ -21,6 +21,13 @@ export default function OnboardingPage() {
   const [serverId, setServerId] = useState('notes');
   const [serverUrl, setServerUrl] = useState('');
   const [simResult, setSimResult] = useState<PolicySimulationResult | null>(null);
+  const [gatewayOrigin, setGatewayOrigin] = useState('<GATEWAY_URL>');
+
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      setGatewayOrigin(`${window.location.origin}/gw`);
+    }
+  }, []);
 
   const { data: templatesData } = useQuery({
     queryKey: ['policy-templates'],
@@ -60,23 +67,40 @@ export default function OnboardingPage() {
 
   const applyTemplate = useMutation({
     mutationFn: async (tpl: PolicyTemplate) => {
-      for (const r of tpl.rules.slice(0, 3)) {
-        await api('/api/policies/rules', {
-          method: 'POST',
-          body: JSON.stringify({
-            agentId: agentId.trim(),
-            server: r.server,
-            tool: r.tool,
-            action: r.action,
-            riskLevel: r.riskLevel,
-            reason: r.reason || tpl.name,
-          }),
-        });
+      let applied = 0;
+      let skippedFloor = 0;
+      for (const r of tpl.rules) {
+        try {
+          await api('/api/policies/rules', {
+            method: 'POST',
+            body: JSON.stringify({
+              agentId: agentId.trim(),
+              server: r.server,
+              tool: r.tool,
+              action: r.action,
+              riskLevel: r.riskLevel,
+              reason: r.reason || tpl.name,
+            }),
+          });
+          applied += 1;
+        } catch (err) {
+          if (err instanceof ApiError && err.status === 409) {
+            skippedFloor += 1;
+          } else {
+            throw err;
+          }
+        }
       }
+      return { applied, skippedFloor };
     },
-    onSuccess: () => {
+    onSuccess: ({ applied, skippedFloor }) => {
       setStep(4);
-      pushToast('Policy template applied', 'allow');
+      pushToast(
+        skippedFloor > 0
+          ? `Applied ${applied} rule(s); ${skippedFloor} kept stricter global floor`
+          : `Applied all ${applied} template rule(s)`,
+        'allow'
+      );
     },
     onError: (err) => pushToast(err instanceof ApiError ? err.message : 'Failed', 'block'),
   });
@@ -95,7 +119,7 @@ export default function OnboardingPage() {
     onSuccess: (res) => setSimResult(res),
   });
 
-  const curlSnippet = `curl -sS -X POST http://localhost:8080/mcp/call \\
+  const curlSnippet = `curl -sS -X POST ${gatewayOrigin}/mcp/call \\
   -H "Authorization: Bearer \${AGENT_TOKEN}" \\
   -H "Content-Type: application/json" \\
   -d '{"sessionId":"onboarding-1","serverId":"${serverId || 'notes'}","toolName":"search","args":{"query":"hello"}}'`;
@@ -142,7 +166,7 @@ export default function OnboardingPage() {
           <h2 className="text-sm font-semibold">Step 1: Register an agent identity</h2>
           <p className="text-xs text-muted">Agents authenticate with their own hashed API key — never a human cookie.</p>
           <div className="flex gap-3">
-            <Input value={agentId} onChange={(e) => setAgentId(e.target.value)} className="font-mono text-xs" />
+            <Input id="onboard-agent-id" aria-label="Agent ID" value={agentId} onChange={(e) => setAgentId(e.target.value)} className="font-mono text-xs" />
             <Button onClick={() => createAgent.mutate()} disabled={createAgent.isPending}>
               Create agent
             </Button>

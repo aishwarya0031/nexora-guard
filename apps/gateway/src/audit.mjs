@@ -164,9 +164,14 @@ export class InMemoryAuditStore {
    * @param {Omit<import('./types.d.ts').AuditEntry, 'id' | 'seq' | 'timestamp' | 'prevHash' | 'entryHash'>} record
    * @param {{ tenantId?: string }} [_options]
    */
-  async append(record, _options = {}) {
+  /**
+   * @param {Omit<import('./types.d.ts').AuditEntry, 'id' | 'seq' | 'timestamp' | 'prevHash' | 'entryHash'>} record
+   * @param {{ tenantId?: string }} [options]
+   */
+  async append(record, options = {}) {
     const seq = this.entries.length + 1;
     const prevHash = this.entries.length === 0 ? GENESIS_HASH : this.entries[this.entries.length - 1].entryHash;
+    const tenantId = options.tenantId || DEFAULT_TENANT_ID;
     const base = {
       id: `aud_${crypto.randomUUID()}`,
       seq,
@@ -179,18 +184,83 @@ export class InMemoryAuditStore {
       entryHash: computeAuditHash(base),
     });
     this.entries.push(entry);
+    if (!this._entryTenants) this._entryTenants = new Map();
+    this._entryTenants.set(entry.id, tenantId);
     return entry;
   }
 
   /**
-   * @param {{ limit?: number; sessionId?: string; decision?: string }} [filters]
+   * @param {{ limit?: number; sessionId?: string; decision?: string; since?: string; tenantId?: string }} [filters]
    */
   async list(filters = {}) {
     let result = this.entries;
+    if (filters.tenantId && this._entryTenants) {
+      result = result.filter((e) => (this._entryTenants.get(e.id) || DEFAULT_TENANT_ID) === filters.tenantId);
+    }
     if (filters.sessionId) result = result.filter((e) => e.sessionId === filters.sessionId);
     if (filters.decision) result = result.filter((e) => e.decision === filters.decision);
+    if (filters.since) {
+      const sinceMs = Date.parse(filters.since);
+      if (Number.isFinite(sinceMs)) {
+        result = result.filter((e) => Date.parse(e.timestamp) >= sinceMs);
+      }
+    }
     const limit = Math.min(Math.max(Number(filters.limit || 100), 1), 1000);
     return result.slice(-limit).reverse();
+  }
+
+  /**
+   * Tenant- and time-scoped tool-call metrics computed from persisted audit entries.
+   * Excludes `gateway-admin` entries so only agent tool calls appear in KPIs.
+   * @param {{ tenantId?: string; since?: string }} [filters]
+   */
+  async getMetrics(filters = {}) {
+    const tenantId = filters.tenantId || DEFAULT_TENANT_ID;
+    const sinceMs = filters.since ? Date.parse(filters.since) : NaN;
+    let totalCalls = 0;
+    let allowed = 0;
+    let denied = 0;
+    let pendingApproval = 0;
+    let approvedAndExecuted = 0;
+    let rateLimited = 0;
+    let blockedGuardrail = 0;
+    let guardrailFlags = 0;
+    let totalRedactions = 0;
+    /** @type {number[]} */
+    const latencies = [];
+    for (const e of this.entries) {
+      const rowTenant = (this._entryTenants && this._entryTenants.get(e.id)) || DEFAULT_TENANT_ID;
+      if (rowTenant !== tenantId) continue;
+      if (e.serverId === 'gateway-admin') continue;
+      if (Number.isFinite(sinceMs) && Date.parse(e.timestamp) < sinceMs) continue;
+      totalCalls += 1;
+      if (e.decision === 'allowed') allowed += 1;
+      if (e.decision === 'denied') denied += 1;
+      if (e.decision === 'pending_approval') pendingApproval += 1;
+      if (e.decision === 'approved_and_executed') approvedAndExecuted += 1;
+      if (e.decision === 'rate_limited') rateLimited += 1;
+      if (e.decision === 'blocked_guardrail') blockedGuardrail += 1;
+      guardrailFlags += Array.isArray(e.guardrailFlags) ? e.guardrailFlags.length : 0;
+      totalRedactions += Number(e.redactions?.count || 0);
+      if (typeof e.latencyMs === 'number' && Number.isFinite(e.latencyMs)) latencies.push(e.latencyMs);
+    }
+    latencies.sort((a, b) => a - b);
+    const pct = (p) => {
+      if (latencies.length === 0) return 0;
+      return Number(latencies[Math.min(latencies.length - 1, Math.floor(p * latencies.length))].toFixed(3));
+    };
+    return {
+      totalCalls,
+      allowed,
+      denied,
+      pendingApproval,
+      approvedAndExecuted,
+      rateLimited,
+      blockedGuardrail,
+      guardrailFlags,
+      totalRedactions,
+      latencyMs: { p50: pct(0.5), p95: pct(0.95), p99: pct(0.99) },
+    };
   }
 
   async allOrdered() {
@@ -350,6 +420,10 @@ export class PostgresAuditStore {
       params.push(filters.decision);
       clauses.push(`decision = $${params.length}`);
     }
+    if (filters.since) {
+      params.push(filters.since);
+      clauses.push(`timestamp >= $${params.length}::timestamptz`);
+    }
     const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
     const limit = Math.min(Math.max(Number(filters.limit || 100), 1), 1000);
     params.push(limit);
@@ -361,6 +435,59 @@ export class PostgresAuditStore {
       return res.rows;
     });
     return rows.map(mapPgAuditRow);
+  }
+
+  /**
+   * Tenant- and time-scoped tool-call metrics aggregated inside PostgreSQL RLS.
+   * Excludes `gateway-admin` entries so only agent tool calls appear in KPIs.
+   * @param {{ tenantId?: string; since?: string }} [filters]
+   */
+  async getMetrics(filters = {}) {
+    const tenantId = assertValidTenantId(filters.tenantId || DEFAULT_TENANT_ID);
+    const clauses = [`server_id <> 'gateway-admin'`];
+    const params = [];
+    if (filters.since) {
+      params.push(filters.since);
+      clauses.push(`timestamp >= $${params.length}::timestamptz`);
+    }
+    const where = `WHERE ${clauses.join(' AND ')}`;
+    const row = await withTenant(this.pool, tenantId, async (client) => {
+      const res = await client.query(
+        `SELECT
+           COUNT(*)::int AS total_calls,
+           COUNT(*) FILTER (WHERE decision = 'allowed')::int AS allowed,
+           COUNT(*) FILTER (WHERE decision = 'denied')::int AS denied,
+           COUNT(*) FILTER (WHERE decision = 'pending_approval')::int AS pending_approval,
+           COUNT(*) FILTER (WHERE decision = 'approved_and_executed')::int AS approved_and_executed,
+           COUNT(*) FILTER (WHERE decision = 'rate_limited')::int AS rate_limited,
+           COUNT(*) FILTER (WHERE decision = 'blocked_guardrail')::int AS blocked_guardrail,
+           COALESCE(SUM(CASE WHEN jsonb_typeof(guardrail_flags) = 'array' THEN jsonb_array_length(guardrail_flags) ELSE 0 END), 0)::int AS guardrail_flags,
+           COALESCE(SUM(COALESCE((redactions->>'count')::int, 0)), 0)::int AS total_redactions,
+           COALESCE(percentile_cont(0.5) WITHIN GROUP (ORDER BY latency_ms), 0)::double precision AS p50,
+           COALESCE(percentile_cont(0.95) WITHIN GROUP (ORDER BY latency_ms), 0)::double precision AS p95,
+           COALESCE(percentile_cont(0.99) WITHIN GROUP (ORDER BY latency_ms), 0)::double precision AS p99
+         FROM audit_logs
+         ${where}`,
+        params
+      );
+      return res.rows[0] || {};
+    });
+    return {
+      totalCalls: Number(row.total_calls || 0),
+      allowed: Number(row.allowed || 0),
+      denied: Number(row.denied || 0),
+      pendingApproval: Number(row.pending_approval || 0),
+      approvedAndExecuted: Number(row.approved_and_executed || 0),
+      rateLimited: Number(row.rate_limited || 0),
+      blockedGuardrail: Number(row.blocked_guardrail || 0),
+      guardrailFlags: Number(row.guardrail_flags || 0),
+      totalRedactions: Number(row.total_redactions || 0),
+      latencyMs: {
+        p50: Number(Number(row.p50 || 0).toFixed(3)),
+        p95: Number(Number(row.p95 || 0).toFixed(3)),
+        p99: Number(Number(row.p99 || 0).toFixed(3)),
+      },
+    };
   }
 
   /**

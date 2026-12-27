@@ -92,7 +92,7 @@ function LoginForm() {
             <label htmlFor="login-password" className="block text-xs font-medium text-muted">
               Password
             </label>
-            <Link href="/forgot-password" className="text-xs text-allow hover:underline">
+            <Link href="/forgot-password" className="text-xs text-allow underline underline-offset-2 hover:opacity-85">
               Forgot password?
             </Link>
           </div>
@@ -129,7 +129,7 @@ function LoginForm() {
 
       <p className="mt-5 text-center text-xs text-muted">
         Need an organization?{' '}
-        <Link href="/register" className="text-allow hover:underline">
+        <Link href="/register" className="text-allow underline underline-offset-2 hover:opacity-85">
           Create an account
         </Link>
       </p>

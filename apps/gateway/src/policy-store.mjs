@@ -507,7 +507,20 @@ export class PostgresPolicyStore {
 
   /** @param {{ tenantId?: string }} [options] */
   async listEnabledEngineRules(options = {}) {
-    const active = await this.list({ includeDisabled: false, tenantId: options.tenantId });
-    return active.map(toEngineRule);
+    if (options.tenantId) {
+      const active = await this.list({ includeDisabled: false, tenantId: options.tenantId });
+      return active.map(toEngineRule);
+    }
+    // Load enabled rules across all tenants strictly inside per-tenant RLS transactions
+    // so PolicyEngine enforces each tenant's own dynamic rules without relaxing FORCE RLS.
+    const tRes = await this.pool.query('SELECT id FROM tenants ORDER BY created_at ASC');
+    const allRules = [];
+    for (const row of tRes.rows) {
+      const tid = row?.id ? String(row.id) : null;
+      if (!tid) continue;
+      const rules = await this.list({ includeDisabled: false, tenantId: tid });
+      allRules.push(...rules.map(toEngineRule));
+    }
+    return allRules;
   }
 }

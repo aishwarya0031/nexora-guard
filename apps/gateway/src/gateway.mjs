@@ -47,19 +47,34 @@ export class SecurityGateway {
       deps.defaultUpstreamExecutor ||
       (async (req) => ({ ok: true, simulated: true, tool: `${req.serverId}:${req.toolName}` }));
 
-    // Lightweight in-process metrics counters
-    this.metrics = {
-      totalCalls: 0,
-      allowed: 0,
-      denied: 0,
-      pendingApproval: 0,
-      approvedAndExecuted: 0,
-      rateLimited: 0,
-      blockedGuardrail: 0,
-      guardrailFlags: 0,
-      totalRedactions: 0,
-      latenciesMs: /** @type {number[]} */ ([]),
-    };
+    // Lightweight tenant-scoped in-process metrics counters
+    this.#tenantMetrics = new Map();
+    this.metrics = this._getOrCreateTenantMetrics(DEFAULT_TENANT_ID);
+  }
+
+  /** @type {Map<string, { totalCalls: number; allowed: number; denied: number; pendingApproval: number; approvedAndExecuted: number; rateLimited: number; blockedGuardrail: number; guardrailFlags: number; totalRedactions: number; latenciesMs: number[] }>} */
+  #tenantMetrics;
+
+  /** @param {string} tenantId */
+  _getOrCreateTenantMetrics(tenantId) {
+    const tid = tenantId || DEFAULT_TENANT_ID;
+    let m = this.#tenantMetrics.get(tid);
+    if (!m) {
+      m = {
+        totalCalls: 0,
+        allowed: 0,
+        denied: 0,
+        pendingApproval: 0,
+        approvedAndExecuted: 0,
+        rateLimited: 0,
+        blockedGuardrail: 0,
+        guardrailFlags: 0,
+        totalRedactions: 0,
+        latenciesMs: [],
+      };
+      this.#tenantMetrics.set(tid, m);
+    }
+    return m;
   }
 
   /**
@@ -165,7 +180,7 @@ export class SecurityGateway {
         });
       }
 
-      this._recordMetric(decision, latencyMs, safeFlags.length, redactions.count);
+      this._recordMetric(tenantId, decision, latencyMs, safeFlags.length, redactions.count);
 
       return {
         ok: extra.ok ?? (decision === 'allowed' || decision === 'approved_and_executed'),
@@ -416,39 +431,56 @@ export class SecurityGateway {
     this.defaultUpstreamExecutor = executor;
   }
 
-  _recordMetric(decision, latencyMs, flagCount, redactionCount) {
-    this.metrics.totalCalls += 1;
-    if (decision === 'allowed') this.metrics.allowed += 1;
-    if (decision === 'denied') this.metrics.denied += 1;
-    if (decision === 'pending_approval') this.metrics.pendingApproval += 1;
-    if (decision === 'approved_and_executed') this.metrics.approvedAndExecuted += 1;
-    if (decision === 'rate_limited') this.metrics.rateLimited += 1;
-    if (decision === 'blocked_guardrail') this.metrics.blockedGuardrail += 1;
-    this.metrics.guardrailFlags += flagCount;
-    this.metrics.totalRedactions += redactionCount;
-    this.metrics.latenciesMs.push(latencyMs);
-    if (this.metrics.latenciesMs.length > 5000) {
-      this.metrics.latenciesMs.shift();
+  _recordMetric(tenantId, decision, latencyMs, flagCount, redactionCount) {
+    const m = this._getOrCreateTenantMetrics(tenantId);
+    m.totalCalls += 1;
+    if (decision === 'allowed') m.allowed += 1;
+    if (decision === 'denied') m.denied += 1;
+    if (decision === 'pending_approval') m.pendingApproval += 1;
+    if (decision === 'approved_and_executed') m.approvedAndExecuted += 1;
+    if (decision === 'rate_limited') m.rateLimited += 1;
+    if (decision === 'blocked_guardrail') m.blockedGuardrail += 1;
+    m.guardrailFlags += flagCount;
+    m.totalRedactions += redactionCount;
+    m.latenciesMs.push(latencyMs);
+    if (m.latenciesMs.length > 5000) {
+      m.latenciesMs.shift();
     }
   }
 
-  getMetricsSnapshot() {
-    const sorted = [...this.metrics.latenciesMs].sort((a, b) => a - b);
+  /** @param {string} [tenantId] */
+  getMetricsSnapshot(tenantId = DEFAULT_TENANT_ID) {
+    const m = this.#tenantMetrics.get(tenantId || DEFAULT_TENANT_ID);
+    if (!m) {
+      return {
+        totalCalls: 0,
+        allowed: 0,
+        denied: 0,
+        pendingApproval: 0,
+        approvedAndExecuted: 0,
+        rateLimited: 0,
+        blockedGuardrail: 0,
+        guardrailFlags: 0,
+        totalRedactions: 0,
+        latencyMs: { p50: 0, p95: 0, p99: 0 },
+      };
+    }
+    const sorted = [...m.latenciesMs].sort((a, b) => a - b);
     const pct = (p) => {
       if (sorted.length === 0) return 0;
       const idx = Math.min(sorted.length - 1, Math.floor(p * sorted.length));
       return Number(sorted[idx].toFixed(3));
     };
     return {
-      totalCalls: this.metrics.totalCalls,
-      allowed: this.metrics.allowed,
-      denied: this.metrics.denied,
-      pendingApproval: this.metrics.pendingApproval,
-      approvedAndExecuted: this.metrics.approvedAndExecuted,
-      rateLimited: this.metrics.rateLimited,
-      blockedGuardrail: this.metrics.blockedGuardrail,
-      guardrailFlags: this.metrics.guardrailFlags,
-      totalRedactions: this.metrics.totalRedactions,
+      totalCalls: m.totalCalls,
+      allowed: m.allowed,
+      denied: m.denied,
+      pendingApproval: m.pendingApproval,
+      approvedAndExecuted: m.approvedAndExecuted,
+      rateLimited: m.rateLimited,
+      blockedGuardrail: m.blockedGuardrail,
+      guardrailFlags: m.guardrailFlags,
+      totalRedactions: m.totalRedactions,
       latencyMs: { p50: pct(0.5), p95: pct(0.95), p99: pct(0.99) },
     };
   }
