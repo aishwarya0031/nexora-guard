@@ -536,7 +536,7 @@ test('PostgresAgentRegistry & PostgresPolicyStore contracts: hashes only, 23505-
     async query(sql, params = []) {
       queries.push({ sql, params });
       if (sql.includes('INSERT INTO agents')) {
-        if (params[0] === 'dup') {
+        if (params[1] === 'dup') {
           const e = new Error('duplicate');
           e.code = '23505';
           throw e;
@@ -544,15 +544,16 @@ test('PostgresAgentRegistry & PostgresPolicyStore contracts: hashes only, 23505-
         return {
           rows: [
             {
-              agent_id: params[0],
-              display_name: params[1],
-              description: params[2],
+              tenant_id: params[0],
+              agent_id: params[1],
+              display_name: params[2],
+              description: params[3],
               status: 'active',
-              token_hash: params[3],
+              token_hash: params[4],
               token_version: 1,
-              token_rotated_at: params[4],
-              created_at: params[4],
-              updated_at: params[4],
+              token_rotated_at: params[7],
+              created_at: params[7],
+              updated_at: params[7],
             },
           ],
         };
@@ -561,24 +562,25 @@ test('PostgresAgentRegistry & PostgresPolicyStore contracts: hashes only, 23505-
         return {
           rows: [
             {
-              id: params[0],
-              agent_id: params[1],
-              server_pattern: params[2],
-              tool_pattern: params[3],
-              action: params[4],
-              risk_level: params[5],
-              reason: params[6],
-              rate_limit_max: params[7],
-              rate_limit_window_seconds: params[8],
+              tenant_id: params[0],
+              id: params[1],
+              agent_id: params[2],
+              server_pattern: params[3],
+              tool_pattern: params[4],
+              action: params[5],
+              risk_level: params[6],
+              reason: params[7],
+              rate_limit_max: params[8],
+              rate_limit_window_seconds: params[9],
               redact_output: true,
               scan_output_for_injection: true,
               quarantine_on_high_injection: true,
               enabled: true,
-              priority: params[9],
-              created_by: params[10],
-              updated_by: params[10],
-              created_at: params[11],
-              updated_at: params[11],
+              priority: params[10],
+              created_by: params[11],
+              updated_by: params[11],
+              created_at: params[12],
+              updated_at: params[12],
             },
           ],
         };

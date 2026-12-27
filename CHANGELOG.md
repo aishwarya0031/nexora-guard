@@ -2,7 +2,18 @@
 
 All notable changes to **NEXORA GUARD** are documented in this file.
 
-## [Unreleased] — Phase 0 Foundations
+## [Unreleased] — Phase 1 Multi-Tenant SaaS Core
+
+### Added
+- **Reversible Migration `005_multi_tenant_core.js`:** Creates `tenants`, `workspaces`, `users`, `memberships`, `user_sessions`, `upstream_servers`, `upstream_tools`, `audit_chain_heads`, and `audit_checkpoints`. Backfills existing v1.0.0/Phase 0 records cleanly into the `default` tenant (`00000000-0000-0000-0000-000000000001`). Verified `up` → idempotent `up` → `down 1` → `up` on real PostgreSQL 16.
+- **PostgreSQL `FORCE ROW LEVEL SECURITY`:** Enabled and forced on all 12 tenant-scoped tables with transaction-local `withTenant()` (`set_config('app.tenant_id', $1, true)`) and tightly scoped `SECURITY DEFINER` API-key lookup functions so `nexora_app` (`NOBYPASSRLS`) cannot scan `agents`.
+- **Organizations, Workspaces, Users, Memberships & Sessions (`tenancy.mjs`, `routes/auth.mjs`, `routes/tenants.mjs`):** `scrypt` password hashing, `HttpOnly` + `SameSite=Lax` (+ `Secure` in prod) `ng_session` cookies, constant-time `X-CSRF-Token` validation, last-owner protection, tenant switching, and `viewer`/`reviewer`/`admin`/`owner` RBAC matrix across routes.
+- **Tenant-Scoped MCP Server & Tool Registry:** `/api/upstreams` and `/api/upstreams/:serverId/tools` backed by `upstream_servers` and `upstream_tools`.
+- **Per-Tenant Audit Hash Chains:** Replaced global `pg_advisory_xact_lock(741852963)` with per-tenant `audit_chain_heads` row locks (`SELECT ... FOR UPDATE`).
+- **Redis Server-Clock Limiter:** Lua script now uses `redis.call('TIME')` when `nowMs` is omitted and namespaces non-default tenant keys (`t:<tenantId>:`).
+- **Tests:** Added `tests/phase1-multitenancy.test.mjs` and `tests/integration/phase1-rls-live.test.mjs`; updated CI to execute both live suites against `postgres:16-alpine` + `redis:7-alpine`.
+
+## [Phase 0 — Foundations] — Merged in PR #1 (`7a8fe38`)
 
 ### Added
 - **Numbered Idempotent Migrations (`infra/migrations/`):** `node-pg-migrate` migrations `001_initial_schema` through `004_audit_verify_and_policy_versions`, executed by a dedicated `migrate` job in `docker-compose.yml` using the owner role (never as `nexora_app`).

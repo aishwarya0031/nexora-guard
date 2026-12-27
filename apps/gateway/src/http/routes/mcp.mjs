@@ -1,5 +1,11 @@
 import { assertSafeIdentifier, assertSafeServerId } from '../../mcp-client.mjs';
-import { authenticateAgentPrincipal, requireAdminAuth, requireAgentAuth } from '../auth-helpers.mjs';
+import { DEFAULT_TENANT_ID } from '../../tenant-db.mjs';
+import {
+  authenticateAgentPrincipal,
+  authenticateHumanPrincipal,
+  requireAdminAuth,
+  requireAgentAuth,
+} from '../auth-helpers.mjs';
 import { mcpCallBodySchema } from '../schemas.mjs';
 
 /**
@@ -8,27 +14,44 @@ import { mcpCallBodySchema } from '../schemas.mjs';
  * @param {object} ctx
  */
 export async function registerMcpRoutes(app, ctx) {
-  const { config, policyEngine, authenticator, gateway, upstreamManager, agentRegistry, metrics } = ctx;
+  const { config, policyEngine, authenticator, gateway, upstreamManager, agentRegistry, tenantStore, metrics } = ctx;
 
   app.get('/api/tools', async (req, reply) => {
     const principal =
-      authenticator.authenticateAdminHeaders(req.headers) ||
+      (await authenticateHumanPrincipal(req, authenticator, tenantStore)) ||
       (await authenticateAgentPrincipal(req, authenticator, agentRegistry));
     if (!principal) {
       return reply.code(401).send({ error: 'Unauthorized: invalid or missing Bearer token' });
     }
+    const tenantId = principal.tenantId || DEFAULT_TENANT_ID;
     const discovered = upstreamManager ? upstreamManager.listTools() : [];
-    const tools =
-      principal.role === 'admin'
-        ? discovered
-        : discovered.filter(
-            (t) =>
-              policyEngine.evaluate({
-                serverId: t.serverId,
-                toolName: t.toolName,
-                agentId: principal.id,
-              }).action !== 'deny'
-          );
+    const tenantTools =
+      tenantStore && typeof tenantStore.listUpstreamTools === 'function'
+        ? await tenantStore.listUpstreamTools(tenantId)
+        : [];
+    const merged = [
+      ...discovered,
+      ...tenantTools.map((t) => ({
+        name: `${t.serverId}.${t.toolName}`,
+        serverId: t.serverId,
+        toolName: t.toolName,
+        description: t.description,
+        inputSchema: t.inputSchema,
+        source: 'tenant_registry',
+      })),
+    ];
+    const isHuman = principal.role !== 'agent';
+    const tools = isHuman
+      ? merged
+      : merged.filter(
+          (t) =>
+            policyEngine.evaluate({
+              tenantId,
+              serverId: t.serverId,
+              toolName: t.toolName,
+              agentId: principal.id,
+            }).action !== 'deny'
+        );
     return {
       mode: config.upstreamMode,
       upstreams: upstreamManager ? upstreamManager.status() : [],
@@ -37,7 +60,10 @@ export async function registerMcpRoutes(app, ctx) {
   });
 
   app.post('/api/tools/refresh', async (req, reply) => {
-    const admin = requireAdminAuth(req, reply, authenticator, config);
+    const admin = await requireAdminAuth(req, reply, authenticator, config, {
+      tenantStore,
+      minRole: 'admin',
+    });
     if (!admin) return;
     if (!upstreamManager) {
       return {
@@ -86,6 +112,7 @@ export async function registerMcpRoutes(app, ctx) {
 
     const startHr = performance.now();
     const result = await gateway.handleToolCall({
+      tenantId: agentPrincipal.tenantId || DEFAULT_TENANT_ID,
       sessionId: body.sessionId,
       agentId: agentPrincipal.id,
       serverId: body.serverId,

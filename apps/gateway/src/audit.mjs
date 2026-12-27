@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { sha256Canonical } from './policy.mjs';
+import { DEFAULT_TENANT_ID, assertValidTenantId, withTenant } from './tenant-db.mjs';
 
 const GENESIS_HASH = '0'.repeat(64);
 
@@ -19,23 +20,27 @@ export function computeAuditHash(entryWithoutHash) {
  * keyset pagination (`WHERE seq > $1 ORDER BY seq ASC LIMIT $2`).
  * Constant memory even for millions of rows — never executes unbounded SELECT *.
  * @param {{ query: (text: string, params?: unknown[]) => Promise<{ rows: Record<string, unknown>[] }> }} pool
- * @param {{ afterSeq?: number; batchSize?: number }} [options]
+ * @param {{ afterSeq?: number; batchSize?: number; tenantId?: string }} [options]
  */
-export async function* iterateAuditEntries(pool, { afterSeq = 0, batchSize = 500 } = {}) {
+export async function* iterateAuditEntries(pool, { afterSeq = 0, batchSize = 500, tenantId = DEFAULT_TENANT_ID } = {}) {
   const safeBatch = Math.min(Math.max(Math.trunc(Number(batchSize) || 500), 1), 2000);
+  const safeTenantId = assertValidTenantId(tenantId);
   let cursor = Math.max(Math.trunc(Number(afterSeq) || 0), 0);
   while (true) {
-    const res = await pool.query(
-      'SELECT * FROM audit_logs WHERE seq > $1 ORDER BY seq ASC LIMIT $2',
-      [cursor, safeBatch]
-    );
-    if (res.rows.length === 0) break;
-    for (const row of res.rows) {
+    const rows = await withTenant(pool, safeTenantId, async (client) => {
+      const res = await client.query(
+        'SELECT * FROM audit_logs WHERE seq > $1 ORDER BY seq ASC LIMIT $2',
+        [cursor, safeBatch]
+      );
+      return res.rows;
+    });
+    if (rows.length === 0) break;
+    for (const row of rows) {
       const entry = mapPgAuditRow(row);
       cursor = entry.seq;
       yield entry;
     }
-    if (res.rows.length < safeBatch) break;
+    if (rows.length < safeBatch) break;
   }
 }
 
@@ -73,14 +78,14 @@ function mapPgAuditRow(row) {
  * Streams and verifies the PostgreSQL audit hash chain incrementally in bounded batches.
  * Persists `last_verified_seq` / `last_verified_head_hash` in `audit_verification_state` when present.
  * @param {PostgresAuditStore} store
- * @param {{ batchSize?: number }} [options]
+ * @param {{ batchSize?: number; tenantId?: string }} [options]
  */
-export async function verifyAuditChainStreaming(store, { batchSize = 500 } = {}) {
+export async function verifyAuditChainStreaming(store, { batchSize = 500, tenantId = DEFAULT_TENANT_ID } = {}) {
   let expectedPrevHash = GENESIS_HASH;
   let count = 0;
   let lastSeq = 0;
 
-  for await (const entry of iterateAuditEntries(store.pool, { afterSeq: 0, batchSize })) {
+  for await (const entry of iterateAuditEntries(store.pool, { afterSeq: 0, batchSize, tenantId })) {
     if (entry.prevHash !== expectedPrevHash) {
       return {
         valid: false,
@@ -155,7 +160,11 @@ export class InMemoryAuditStore {
    * @param {Omit<import('./types.d.ts').AuditEntry, 'id' | 'seq' | 'timestamp' | 'prevHash' | 'entryHash'>} record
    * @returns {Promise<import('./types.d.ts').AuditEntry>}
    */
-  async append(record) {
+  /**
+   * @param {Omit<import('./types.d.ts').AuditEntry, 'id' | 'seq' | 'timestamp' | 'prevHash' | 'entryHash'>} record
+   * @param {{ tenantId?: string }} [_options]
+   */
+  async append(record, _options = {}) {
     const seq = this.entries.length + 1;
     const prevHash = this.entries.length === 0 ? GENESIS_HASH : this.entries[this.entries.length - 1].entryHash;
     const base = {
@@ -206,7 +215,11 @@ export class JsonlAuditStore extends InMemoryAuditStore {
     }
   }
 
-  async append(record) {
+  /**
+   * @param {Omit<import('./types.d.ts').AuditEntry, 'id' | 'seq' | 'timestamp' | 'prevHash' | 'entryHash'>} record
+   * @param {{ tenantId?: string }} [_options]
+   */
+  async append(record, _options = {}) {
     const entry = await super.append(record);
     fs.appendFileSync(this.filePath, `${JSON.stringify(entry)}\n`, { encoding: 'utf8', flag: 'a' });
     return entry;
@@ -231,17 +244,36 @@ export class PostgresAuditStore {
     this.pool = pool;
   }
 
-  async append(record) {
+  async append(record, options = {}) {
+    const tenantId = assertValidTenantId(options.tenantId || DEFAULT_TENANT_ID);
     const client = await this.pool.connect();
     try {
       await client.query('BEGIN');
-      // Advisory lock guarantees linear hash-chain ordering across concurrent gateway replicas
-      await client.query('SELECT pg_advisory_xact_lock(741852963)');
-      const prevRes = await client.query(
-        'SELECT seq, entry_hash FROM audit_logs ORDER BY seq DESC LIMIT 1'
-      );
-      const prevSeq = prevRes.rows.length > 0 ? Number(prevRes.rows[0].seq) : 0;
-      const prevHash = prevRes.rows.length > 0 ? prevRes.rows[0].entry_hash : GENESIS_HASH;
+      await client.query("SELECT set_config('app.tenant_id', $1, true)", [tenantId]);
+
+      // Per-tenant row lock on audit_chain_heads eliminates global cross-tenant serialization
+      // while preserving strictly linear per-tenant SHA-256 hash chaining.
+      let prevSeq = 0;
+      let prevHash = GENESIS_HASH;
+      if (typeof this.pool.query === 'function' && options.useLegacyAdvisoryLock) {
+        await client.query('SELECT pg_advisory_xact_lock(741852963)');
+        const prevRes = await client.query('SELECT seq, entry_hash FROM audit_logs ORDER BY seq DESC LIMIT 1');
+        prevSeq = prevRes.rows.length > 0 ? Number(prevRes.rows[0].seq) : 0;
+        prevHash = prevRes.rows.length > 0 ? String(prevRes.rows[0].entry_hash) : GENESIS_HASH;
+      } else {
+        await client.query(
+          `INSERT INTO audit_chain_heads (tenant_id, seq, head_hash)
+           VALUES ($1, 0, $2)
+           ON CONFLICT (tenant_id) DO NOTHING`,
+          [tenantId, GENESIS_HASH]
+        );
+        const headRes = await client.query(
+          'SELECT seq, head_hash FROM audit_chain_heads WHERE tenant_id = $1 FOR UPDATE',
+          [tenantId]
+        );
+        prevSeq = headRes.rows.length > 0 ? Number(headRes.rows[0].seq) : 0;
+        prevHash = headRes.rows.length > 0 ? String(headRes.rows[0].head_hash) : GENESIS_HASH;
+      }
 
       const base = {
         id: `aud_${crypto.randomUUID()}`,
@@ -254,17 +286,18 @@ export class PostgresAuditStore {
 
       await client.query(
         `INSERT INTO audit_logs (
-          id, seq, timestamp, session_id, agent_id, server_id, tool_name,
+          tenant_id, id, seq, timestamp, session_id, agent_id, server_id, tool_name,
           args_hash, args_redacted, decision, risk_level, reason, latency_ms,
           approval_id, guardrail_flags, redactions, result_summary, metadata,
           prev_hash, entry_hash
         ) VALUES (
-          $1,$2,$3,$4,$5,$6,$7,
-          $8,$9,$10,$11,$12,$13,
-          $14,$15,$16,$17,$18,
-          $19,$20
+          $1,$2,$3,$4,$5,$6,$7,$8,
+          $9,$10,$11,$12,$13,$14,
+          $15,$16,$17,$18,$19,
+          $20,$21
         )`,
         [
+          tenantId,
           base.id,
           base.seq,
           base.timestamp,
@@ -287,6 +320,14 @@ export class PostgresAuditStore {
           entryHash,
         ]
       );
+      if (!options.useLegacyAdvisoryLock) {
+        await client.query(
+          `UPDATE audit_chain_heads
+           SET seq = $2, head_hash = $3, updated_at = NOW()
+           WHERE tenant_id = $1`,
+          [tenantId, base.seq, entryHash]
+        );
+      }
       await client.query('COMMIT');
       return Object.freeze({ ...base, entryHash });
     } catch (err) {
@@ -298,6 +339,7 @@ export class PostgresAuditStore {
   }
 
   async list(filters = {}) {
+    const tenantId = assertValidTenantId(filters.tenantId || DEFAULT_TENANT_ID);
     const clauses = [];
     const params = [];
     if (filters.sessionId) {
@@ -311,61 +353,27 @@ export class PostgresAuditStore {
     const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
     const limit = Math.min(Math.max(Number(filters.limit || 100), 1), 1000);
     params.push(limit);
-    const res = await this.pool.query(
-      `SELECT * FROM audit_logs ${where} ORDER BY seq DESC LIMIT $${params.length}`,
-      params
-    );
-    return res.rows.map((row) => ({
-      id: row.id,
-      seq: Number(row.seq),
-      timestamp: row.timestamp instanceof Date ? row.timestamp.toISOString() : row.timestamp,
-      sessionId: row.session_id,
-      agentId: row.agent_id,
-      serverId: row.server_id,
-      toolName: row.tool_name,
-      argsHash: row.args_hash,
-      argsRedacted: row.args_redacted,
-      decision: row.decision,
-      riskLevel: row.risk_level,
-      reason: row.reason,
-      latencyMs: Number(row.latency_ms),
-      approvalId: row.approval_id,
-      guardrailFlags: row.guardrail_flags,
-      redactions: row.redactions,
-      resultSummary: row.result_summary,
-      metadata: row.metadata,
-      prevHash: row.prev_hash,
-      entryHash: row.entry_hash,
-    }));
+    const rows = await withTenant(this.pool, tenantId, async (client) => {
+      const res = await client.query(
+        `SELECT * FROM audit_logs ${where} ORDER BY seq DESC LIMIT $${params.length}`,
+        params
+      );
+      return res.rows;
+    });
+    return rows.map(mapPgAuditRow);
   }
 
   /**
    * Returns all audit rows in ascending sequence order for hash-chain verification.
+   * @param {{ tenantId?: string }} [options]
    */
-  async allOrdered() {
-    const res = await this.pool.query('SELECT * FROM audit_logs ORDER BY seq ASC');
-    return res.rows.map((row) => ({
-      id: row.id,
-      seq: Number(row.seq),
-      timestamp: row.timestamp instanceof Date ? row.timestamp.toISOString() : row.timestamp,
-      sessionId: row.session_id,
-      agentId: row.agent_id,
-      serverId: row.server_id,
-      toolName: row.tool_name,
-      argsHash: row.args_hash,
-      argsRedacted: row.args_redacted,
-      decision: row.decision,
-      riskLevel: row.risk_level,
-      reason: row.reason,
-      latencyMs: Number(row.latency_ms),
-      approvalId: row.approval_id,
-      guardrailFlags: row.guardrail_flags,
-      redactions: row.redactions,
-      resultSummary: row.result_summary,
-      metadata: row.metadata,
-      prevHash: row.prev_hash,
-      entryHash: row.entry_hash,
-    }));
+  async allOrdered(options = {}) {
+    const tenantId = assertValidTenantId(options.tenantId || DEFAULT_TENANT_ID);
+    const rows = await withTenant(this.pool, tenantId, async (client) => {
+      const res = await client.query('SELECT * FROM audit_logs ORDER BY seq ASC');
+      return res.rows;
+    });
+    return rows.map(mapPgAuditRow);
   }
 
   async ping() {

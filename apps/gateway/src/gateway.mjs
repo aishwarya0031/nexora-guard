@@ -4,6 +4,7 @@ import { InMemoryRateLimiter } from './rate-limiter.mjs';
 import { InMemoryAuditStore } from './audit.mjs';
 import { ApprovalInbox } from './approvals.mjs';
 import { SessionRecorder } from './replay.mjs';
+import { DEFAULT_TENANT_ID } from './tenant-db.mjs';
 
 /**
  * Core Security & Reliability Gateway pipeline.
@@ -64,14 +65,15 @@ export class SecurityGateway {
    */
   async handleToolCall(req, options = {}) {
     const start = performance.now();
+    const tenantId = req.tenantId || DEFAULT_TENANT_ID;
     // Atomically claim or verify session ownership BEFORE rate limiting, policy evaluation,
     // upstream execution, or auditing so concurrent competing agents cannot race to write
     // audit or trace records for the same brand-new sessionId.
     if (!options.disableRecording) {
       if (typeof this.sessionRecorder.claimSessionOwner === 'function') {
-        await this.sessionRecorder.claimSessionOwner(req.sessionId, req.agentId);
+        await this.sessionRecorder.claimSessionOwner(req.sessionId, req.agentId, { tenantId });
       } else if (typeof this.sessionRecorder.assertSessionOwner === 'function') {
-        await this.sessionRecorder.assertSessionOwner(req.sessionId, req.agentId);
+        await this.sessionRecorder.assertSessionOwner(req.sessionId, req.agentId, { tenantId });
       }
     }
 
@@ -115,26 +117,30 @@ export class SecurityGateway {
         ? String(redactSensitiveData(extra.agentReason, 'output').redacted).slice(0, 400)
         : safeAuditReason;
 
-      const auditEntry = await this.auditStore.append({
-        sessionId: req.sessionId,
-        agentId: req.agentId,
-        serverId: req.serverId,
-        toolName: req.toolName,
-        argsHash,
-        argsRedacted: argsRedaction.redacted,
-        decision,
-        riskLevel,
-        reason: safeAuditReason,
-        latencyMs,
-        approvalId: extra.approvalId ?? null,
-        guardrailFlags: safeFlags,
-        redactions,
-        resultSummary: extra.resultSummary ?? null,
-        metadata: /** @type {Record<string, unknown>} */ (metadataRedaction.redacted),
-      });
+      const auditEntry = await this.auditStore.append(
+        {
+          sessionId: req.sessionId,
+          agentId: req.agentId,
+          serverId: req.serverId,
+          toolName: req.toolName,
+          argsHash,
+          argsRedacted: argsRedaction.redacted,
+          decision,
+          riskLevel,
+          reason: safeAuditReason,
+          latencyMs,
+          approvalId: extra.approvalId ?? null,
+          guardrailFlags: safeFlags,
+          redactions,
+          resultSummary: extra.resultSummary ?? null,
+          metadata: /** @type {Record<string, unknown>} */ (metadataRedaction.redacted),
+        },
+        { tenantId }
+      );
 
       if (!options.disableRecording) {
         await this.sessionRecorder.recordEvent({
+          tenantId,
           sessionId: req.sessionId,
           agentId: req.agentId,
           serverId: req.serverId,
@@ -173,8 +179,11 @@ export class SecurityGateway {
     // Step 1: Policy lookup (gives us rule-specific rate limits & flags)
     const evaluation = this.policyEngine.evaluate(req);
 
-    // Step 2: Rate limit check
-    const rlKey = `${req.agentId}:${req.serverId}:${req.toolName}`;
+    // Step 2: Rate limit check (tenant-scoped key)
+    const rlKey =
+      tenantId === DEFAULT_TENANT_ID
+        ? `${req.agentId}:${req.serverId}:${req.toolName}`
+        : `t:${tenantId}:${req.agentId}:${req.serverId}:${req.toolName}`;
     const rlResult = await this.rateLimiter.check(rlKey, evaluation.rateLimit);
     if (!rlResult.allowed) {
       return finalize(
@@ -216,17 +225,20 @@ export class SecurityGateway {
     let approvedId = null;
     if (evaluation.action === 'require_approval') {
       if (!req.approvalId) {
-        const approval = await this.approvalInbox.create({
-          sessionId: req.sessionId,
-          agentId: req.agentId,
-          serverId: req.serverId,
-          toolName: req.toolName,
-          argsHash,
-          argsRedacted: argsRedaction.redacted,
-          riskLevel: evaluation.riskLevel,
-          reason: evaluation.reason,
-          guardrailFlags: sanitizeFlags(allFlags),
-        });
+        const approval = await this.approvalInbox.create(
+          {
+            sessionId: req.sessionId,
+            agentId: req.agentId,
+            serverId: req.serverId,
+            toolName: req.toolName,
+            argsHash,
+            argsRedacted: argsRedaction.redacted,
+            riskLevel: evaluation.riskLevel,
+            reason: evaluation.reason,
+            guardrailFlags: sanitizeFlags(allFlags),
+          },
+          { tenantId }
+        );
         return finalize(
           'pending_approval',
           evaluation.riskLevel,
@@ -235,7 +247,7 @@ export class SecurityGateway {
         );
       }
 
-      const check = await this.approvalInbox.consumeIfValid(req.approvalId, argsHash);
+      const check = await this.approvalInbox.consumeIfValid(req.approvalId, argsHash, { tenantId });
       if (!check.valid) {
         return finalize('denied', 'high', check.reason, {
           ok: false,
@@ -344,27 +356,31 @@ export class SecurityGateway {
    */
   async recordApprovalResolution(approval, reviewerPrincipal) {
     const decision = approval.status === 'approved' ? 'approval_granted' : 'approval_rejected';
-    return this.auditStore.append({
-      sessionId: approval.sessionId,
-      agentId: approval.agentId,
-      serverId: approval.serverId,
-      toolName: approval.toolName,
-      argsHash: approval.argsHash,
-      argsRedacted: approval.argsRedacted,
-      decision,
-      riskLevel: approval.riskLevel,
-      reason: `Approval ${approval.id} ${approval.status} by authenticated reviewer '${reviewerPrincipal.id}'`,
-      latencyMs: 0,
-      approvalId: approval.id,
-      guardrailFlags: [],
-      redactions: { count: 0, categories: {} },
-      resultSummary: `approval_${approval.status}`,
-      metadata: {
-        resolvedBy: reviewerPrincipal.id,
-        reviewerRole: reviewerPrincipal.role,
-        authMethod: reviewerPrincipal.authMethod,
+    const tenantId = reviewerPrincipal.tenantId || DEFAULT_TENANT_ID;
+    return this.auditStore.append(
+      {
+        sessionId: approval.sessionId,
+        agentId: approval.agentId,
+        serverId: approval.serverId,
+        toolName: approval.toolName,
+        argsHash: approval.argsHash,
+        argsRedacted: approval.argsRedacted,
+        decision,
+        riskLevel: approval.riskLevel,
+        reason: `Approval ${approval.id} ${approval.status} by authenticated reviewer '${reviewerPrincipal.id}'`,
+        latencyMs: 0,
+        approvalId: approval.id,
+        guardrailFlags: [],
+        redactions: { count: 0, categories: {} },
+        resultSummary: `approval_${approval.status}`,
+        metadata: {
+          resolvedBy: reviewerPrincipal.id,
+          reviewerRole: reviewerPrincipal.role,
+          authMethod: reviewerPrincipal.authMethod,
+        },
       },
-    });
+      { tenantId }
+    );
   }
 
   /**

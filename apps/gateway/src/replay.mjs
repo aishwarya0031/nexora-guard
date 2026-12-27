@@ -1,4 +1,5 @@
 import { redactSensitiveData } from './guardrails.mjs';
+import { DEFAULT_TENANT_ID, assertValidTenantId, withTenant } from './tenant-db.mjs';
 
 /**
  * Typed authorization error thrown when an authenticated agent attempts to access
@@ -354,13 +355,17 @@ export class PostgresSessionRecorder {
    * @param {string} sessionId
    * @param {string} agentId
    */
-  async assertSessionOwner(sessionId, agentId) {
-    const res = await this.pool.query(
-      'SELECT agent_id FROM session_traces WHERE session_id = $1',
-      [sessionId]
-    );
-    if (res.rows.length > 0) {
-      const existingAgentId = String(res.rows[0].agent_id);
+  async assertSessionOwner(sessionId, agentId, options = {}) {
+    const tenantId = assertValidTenantId(options.tenantId || DEFAULT_TENANT_ID);
+    const rows = await withTenant(this.pool, tenantId, async (client) => {
+      const res = await client.query(
+        'SELECT agent_id FROM session_traces WHERE session_id = $1',
+        [sessionId]
+      );
+      return res.rows;
+    });
+    if (rows.length > 0) {
+      const existingAgentId = String(rows[0].agent_id);
       if (existingAgentId !== agentId) {
         throw new SessionOwnershipError(sessionId, existingAgentId, agentId);
       }
@@ -369,25 +374,24 @@ export class PostgresSessionRecorder {
 
   /**
    * Atomically claims ownership of a brand-new `sessionId` for `agentId` inside a
-   * PostgreSQL transaction using `INSERT ... ON CONFLICT (session_id) DO NOTHING`,
+   * PostgreSQL transaction using `INSERT ... ON CONFLICT (tenant_id, session_id) DO NOTHING`,
    * then reads the committed winning owner in a fresh Read Committed statement.
-   *
-   * Competing agents block on the primary-key conflict until the winner commits
-   * and are then deterministically rejected with `SessionOwnershipError` (403)
-   * before rate limiting, policy evaluation, upstream execution, or auditing.
    *
    * @param {string} sessionId
    * @param {string} agentId
+   * @param {{ tenantId?: string }} [options]
    */
-  async claimSessionOwner(sessionId, agentId) {
+  async claimSessionOwner(sessionId, agentId, options = {}) {
+    const tenantId = assertValidTenantId(options.tenantId || DEFAULT_TENANT_ID);
     const client = await this.pool.connect();
     try {
       await client.query('BEGIN');
+      await client.query("SELECT set_config('app.tenant_id', $1, true)", [tenantId]);
       await client.query(
-        `INSERT INTO session_traces (session_id, agent_id, recorded_at, label, events)
-         VALUES ($1, $2, $3, NULL, '[]'::jsonb)
-         ON CONFLICT (session_id) DO NOTHING`,
-        [sessionId, agentId, new Date().toISOString()]
+        `INSERT INTO session_traces (tenant_id, session_id, agent_id, recorded_at, label, events)
+         VALUES ($1, $2, $3, $4, NULL, '[]'::jsonb)
+         ON CONFLICT (tenant_id, session_id) DO NOTHING`,
+        [tenantId, sessionId, agentId, new Date().toISOString()]
       );
       const ownerRes = await client.query(
         'SELECT agent_id FROM session_traces WHERE session_id = $1',
@@ -412,21 +416,22 @@ export class PostgresSessionRecorder {
   /**
    * Appends a sanitized event to `session_events` in O(1) time using an atomic
    * `event_count` increment on `session_traces` (avoiding O(n) JSONB array rewrites).
-   * @param {Parameters<typeof buildSanitizedEvent>[0]} params
+   * @param {Parameters<typeof buildSanitizedEvent>[0] & { tenantId?: string }} params
    */
   async recordEvent(params) {
+    const tenantId = assertValidTenantId(params.tenantId || DEFAULT_TENANT_ID);
     const sanitized = buildSanitizedEvent(params, this.captureArgsMode);
     const recordedAt = sanitized.timestamp || new Date().toISOString();
     const client = await this.pool.connect();
 
     try {
       await client.query('BEGIN');
-      // Create session row if missing (idempotent under concurrent first writes).
+      await client.query("SELECT set_config('app.tenant_id', $1, true)", [tenantId]);
       await client.query(
-        `INSERT INTO session_traces (session_id, agent_id, recorded_at, label, events, event_count)
-         VALUES ($1, $2, $3, NULL, '[]'::jsonb, 0)
-         ON CONFLICT (session_id) DO NOTHING`,
-        [params.sessionId, params.agentId, recordedAt]
+        `INSERT INTO session_traces (tenant_id, session_id, agent_id, recorded_at, label, events, event_count)
+         VALUES ($1, $2, $3, $4, NULL, '[]'::jsonb, 0)
+         ON CONFLICT (tenant_id, session_id) DO NOTHING`,
+        [tenantId, params.sessionId, params.agentId, recordedAt]
       );
 
       // Atomic O(1) index allocation AND ownership guard in one statement.
@@ -452,9 +457,9 @@ export class PostgresSessionRecorder {
       const event = { index: nextIndex, ...sanitized };
 
       await client.query(
-        `INSERT INTO session_events (session_id, idx, ts, agent_id, payload)
-         VALUES ($1, $2, $3, $4, $5::jsonb)`,
-        [params.sessionId, nextIndex, recordedAt, params.agentId, JSON.stringify(event)]
+        `INSERT INTO session_events (tenant_id, session_id, idx, ts, agent_id, payload)
+         VALUES ($1, $2, $3, $4, $5, $6::jsonb)`,
+        [tenantId, params.sessionId, nextIndex, recordedAt, params.agentId, JSON.stringify(event)]
       );
       await client.query('COMMIT');
       return event;
@@ -470,25 +475,29 @@ export class PostgresSessionRecorder {
    * Retrieves a full sanitized session trace by sessionId from normalized `session_events`
    * (falling back to legacy `session_traces.events` if no normalized rows exist).
    * @param {string} sessionId
+   * @param {{ tenantId?: string }} [options]
    * @returns {Promise<import('./types.d.ts').SessionTrace | null>}
    */
-  async get(sessionId) {
-    const res = await this.pool.query(
-      'SELECT session_id, agent_id, recorded_at, label, events FROM session_traces WHERE session_id = $1',
-      [sessionId]
-    );
-    if (res.rows.length === 0) return null;
-    const base = mapSessionTraceRow(res.rows[0]);
-    const evRes = await this.pool.query(
-      'SELECT payload FROM session_events WHERE session_id = $1 ORDER BY idx ASC',
-      [sessionId]
-    );
-    if (evRes.rows.length > 0) {
-      base.events = evRes.rows.map(
-        (r) => /** @type {import('./types.d.ts').TraceEvent} */ (r.payload)
+  async get(sessionId, options = {}) {
+    const tenantId = assertValidTenantId(options.tenantId || DEFAULT_TENANT_ID);
+    return withTenant(this.pool, tenantId, async (client) => {
+      const res = await client.query(
+        'SELECT session_id, agent_id, recorded_at, label, events FROM session_traces WHERE session_id = $1',
+        [sessionId]
       );
-    }
-    return base;
+      if (res.rows.length === 0) return null;
+      const base = mapSessionTraceRow(res.rows[0]);
+      const evRes = await client.query(
+        'SELECT payload FROM session_events WHERE session_id = $1 ORDER BY idx ASC',
+        [sessionId]
+      );
+      if (evRes.rows.length > 0) {
+        base.events = evRes.rows.map(
+          (r) => /** @type {import('./types.d.ts').TraceEvent} */ (r.payload)
+        );
+      }
+      return base;
+    });
   }
 
   /**
@@ -533,41 +542,44 @@ export class PostgresSessionRecorder {
 
   /**
    * Counts total sessions matching the given filters (for bounded pagination UI).
-   * @param {{ limit?: number; offset?: number; agentId?: string; sessionId?: string; q?: string; agentQuery?: string; sessionQuery?: string; since?: string }} [filters]
+   * @param {{ limit?: number; offset?: number; agentId?: string; sessionId?: string; q?: string; agentQuery?: string; sessionQuery?: string; since?: string; tenantId?: string }} [filters]
    */
   async count(filters = {}) {
+    const tenantId = assertValidTenantId(filters.tenantId || DEFAULT_TENANT_ID);
     const { where, params } = this._buildWhereClause(filters);
-    const res = await this.pool.query(
-      `SELECT COUNT(*)::int AS total FROM session_traces ${where}`,
-      params
+    const res = await withTenant(this.pool, tenantId, (client) =>
+      client.query(`SELECT COUNT(*)::int AS total FROM session_traces ${where}`, params)
     );
     return Number(res.rows[0]?.total || 0);
   }
 
   /**
    * Lists session trace summaries with safe pagination and optional filters.
-   * @param {{ limit?: number; offset?: number; agentId?: string; sessionId?: string; q?: string; agentQuery?: string; sessionQuery?: string; since?: string }} [filters]
+   * @param {{ limit?: number; offset?: number; agentId?: string; sessionId?: string; q?: string; agentQuery?: string; sessionQuery?: string; since?: string; tenantId?: string }} [filters]
    */
   async list(filters = {}) {
+    const tenantId = assertValidTenantId(filters.tenantId || DEFAULT_TENANT_ID);
     const { where, params, limit, offset } = this._buildWhereClause(filters);
     params.push(limit);
     const limitParam = `$${params.length}`;
     params.push(offset);
     const offsetParam = `$${params.length}`;
 
-    const res = await this.pool.query(
-      `SELECT session_id, agent_id, recorded_at, label,
-              GREATEST(event_count, jsonb_array_length(events)) AS event_count,
-              COALESCE(
-                (SELECT ts::text FROM session_events se WHERE se.session_id = session_traces.session_id ORDER BY idx DESC LIMIT 1),
-                NULLIF(events -> -1 ->> 'timestamp', ''),
-                recorded_at::text
-              ) AS last_activity_at
-       FROM session_traces
-       ${where}
-       ORDER BY recorded_at DESC, session_id ASC
-       LIMIT ${limitParam} OFFSET ${offsetParam}`,
-      params
+    const res = await withTenant(this.pool, tenantId, (client) =>
+      client.query(
+        `SELECT session_id, agent_id, recorded_at, label,
+                GREATEST(event_count, jsonb_array_length(events)) AS event_count,
+                COALESCE(
+                  (SELECT ts::text FROM session_events se WHERE se.session_id = session_traces.session_id ORDER BY idx DESC LIMIT 1),
+                  NULLIF(events -> -1 ->> 'timestamp', ''),
+                  recorded_at::text
+                ) AS last_activity_at
+         FROM session_traces
+         ${where}
+         ORDER BY recorded_at DESC, session_id ASC
+         LIMIT ${limitParam} OFFSET ${offsetParam}`,
+        params
+      )
     );
 
     return res.rows.map((row) => {

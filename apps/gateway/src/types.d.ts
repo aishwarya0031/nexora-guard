@@ -25,8 +25,13 @@ export type Decision =
 
 export interface AuthenticatedPrincipal {
   id: string;
-  role: 'agent' | 'admin';
-  authMethod: 'bearer_token' | 'bearer_hash' | 'bound_stdio' | 'registry_token';
+  role: 'agent' | 'admin' | 'owner' | 'reviewer' | 'viewer';
+  authMethod: 'bearer_token' | 'bearer_hash' | 'bound_stdio' | 'registry_token' | 'session_cookie';
+  tenantId?: string;
+  email?: string;
+  name?: string;
+  sessionId?: string;
+  csrfTokenHash?: string;
 }
 
 export interface McpUpstreamServerConfig {
@@ -41,6 +46,7 @@ export interface McpUpstreamServerConfig {
 }
 
 export interface PolicyRule {
+  tenantId?: string;
   server: string;
   tool: string;
   /** Optional allowlist of verified agent IDs/globs. Omit for shared rule; empty array denies all. */
@@ -69,6 +75,7 @@ export interface PolicyConfig {
 }
 
 export interface ToolCallRequest {
+  tenantId?: string;
   sessionId: string;
   agentId: string;
   serverId: string;

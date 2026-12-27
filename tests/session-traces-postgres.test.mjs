@@ -40,8 +40,9 @@ function createMockSessionPool({ failNextUpdate = false } = {}) {
    * commits or rolls back, then sees the winning row on its next statement.
    */
   async function queryImpl(sql, params = [], txState = null) {
+    if (sql.includes('set_config')) return { rows: [] };
     if (sql.includes('INSERT INTO session_traces')) {
-      const [sessionId, agentId, recordedAt] = params;
+      const [_tenantId, sessionId, agentId, recordedAt] = params;
       const sid = String(sessionId);
       if (txState && pendingPkLocks.has(sid) && !txState.heldPkLocks.has(sid)) {
         await pendingPkLocks.get(sid);
@@ -93,11 +94,11 @@ function createMockSessionPool({ failNextUpdate = false } = {}) {
         shouldFailUpdate = false;
         throw new Error('simulated database write failure');
       }
-      const sid = String(params[0]);
-      const idx = Number(params[1]);
-      const ts = String(params[2]);
-      const aid = String(params[3]);
-      const payload = JSON.parse(String(params[4]));
+      const sid = String(params[1]);
+      const idx = Number(params[2]);
+      const ts = String(params[3]);
+      const aid = String(params[4]);
+      const payload = JSON.parse(String(params[5]));
       const list = eventRows.get(sid) || [];
       list.push({ idx, ts, agent_id: aid, payload });
       eventRows.set(sid, list);
@@ -776,8 +777,8 @@ test('Atomic first-write session ownership claim prevents concurrent cross-agent
       let isAgentA = false;
       return {
         async query(sql, params = []) {
-          if (sql.includes('INSERT INTO session_traces') && params[0] === 'race-sess-1') {
-            if (params[1] === 'notes-agent' && !heldOnce) {
+          if (sql.includes('INSERT INTO session_traces') && params[1] === 'race-sess-1') {
+            if (params[2] === 'notes-agent' && !heldOnce) {
               isAgentA = true;
               heldOnce = true;
               const res = await client.query(sql, params);
@@ -785,7 +786,7 @@ test('Atomic first-write session ownership claim prevents concurrent cross-agent
               await allowACommit;
               return res;
             }
-            if (params[1] === 'other-agent') {
+            if (params[2] === 'other-agent') {
               bSawInsert = true;
             }
           }

@@ -118,16 +118,16 @@ jobs:
           (cd apps/gateway && npm run migrate)
           PGHOST=127.0.0.1 sh infra/postgres/002_app_role.sh
           PGPASSWORD=ci_disposable_app_password psql -v ON_ERROR_STOP=1 -h 127.0.0.1 -U nexora_app -d nexora \
-            -c "SELECT count(*) FROM audit_logs; SELECT count(*) FROM approvals; SELECT count(*) FROM session_traces; SELECT count(*) FROM session_events; SELECT count(*) FROM agents; SELECT count(*) FROM policy_rules; SELECT count(*) FROM policy_versions; SELECT count(*) FROM audit_verification_state;"
+            -c "SELECT count(*) FROM tenants; SELECT count(*) FROM users; SELECT count(*) FROM audit_chain_heads;"
 
-      - name: Run live PostgreSQL 16 + Redis 7 integration tests
+      - name: Run live PostgreSQL 16 + Redis 7 integration & RLS tests
         env:
           LIVE_INFRA_TEST: "1"
           TEST_DATABASE_URL: postgres://nexora_app:ci_disposable_app_password@127.0.0.1:5432/nexora
           TEST_ADMIN_DATABASE_URL: postgres://nexora:ci_disposable_owner_password@127.0.0.1:5432/nexora
           TEST_REDIS_URL: redis://127.0.0.1:6379
           API_KEY_PEPPER: ci-disposable-pepper-value-32chars
-        run: node --test tests/integration/live-infra.test.mjs
+        run: node --test tests/integration/live-infra.test.mjs tests/integration/phase1-rls-live.test.mjs
 
   docker-build:
     name: Validate Docker Image Builds

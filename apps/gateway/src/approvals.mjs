@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { DEFAULT_TENANT_ID, assertValidTenantId, withTenant } from './tenant-db.mjs';
 
 /**
  * Error with HTTP status mapping for approval state violations.
@@ -197,85 +198,102 @@ export class PostgresApprovalInbox {
    * @param {Omit<import('./types.d.ts').ApprovalRequest, 'id' | 'status' | 'createdAt' | 'expiresAt' | 'resolvedAt' | 'resolvedBy' | 'resolutionNote'>} input
    * @returns {Promise<import('./types.d.ts').ApprovalRequest>}
    */
-  async create(input) {
+  /**
+   * @param {Omit<import('./types.d.ts').ApprovalRequest, 'id' | 'status' | 'createdAt' | 'expiresAt' | 'resolvedAt' | 'resolvedBy' | 'resolutionNote'> & { tenantId?: string }} input
+   * @param {{ tenantId?: string }} [options]
+   * @returns {Promise<import('./types.d.ts').ApprovalRequest>}
+   */
+  async create(input, options = {}) {
+    const tenantId = assertValidTenantId(options.tenantId || input.tenantId || DEFAULT_TENANT_ID);
     const id = `apr_${crypto.randomUUID()}`;
     const createdAt = new Date().toISOString();
     const expiresAt = new Date(Date.now() + this.ttlMs).toISOString();
 
-    const res = await this.pool.query(
-      `INSERT INTO approvals (
-        id, status, created_at, expires_at, resolved_at, resolved_by, resolution_note,
-        session_id, agent_id, server_id, tool_name, args_hash, args_redacted,
-        risk_level, reason, guardrail_flags
-      ) VALUES (
-        $1, 'pending', $2, $3, NULL, NULL, NULL,
-        $4, $5, $6, $7, $8, $9,
-        $10, $11, $12
-      ) RETURNING *`,
-      [
-        id,
-        createdAt,
-        expiresAt,
-        input.sessionId,
-        input.agentId,
-        input.serverId,
-        input.toolName,
-        input.argsHash,
-        JSON.stringify(input.argsRedacted ?? {}),
-        input.riskLevel,
-        input.reason,
-        JSON.stringify(input.guardrailFlags ?? []),
-      ]
-    );
-    return mapApprovalRow(res.rows[0]);
+    const row = await withTenant(this.pool, tenantId, async (client) => {
+      const res = await client.query(
+        `INSERT INTO approvals (
+          tenant_id, id, status, created_at, expires_at, resolved_at, resolved_by, resolution_note,
+          session_id, agent_id, server_id, tool_name, args_hash, args_redacted,
+          risk_level, reason, guardrail_flags
+        ) VALUES (
+          $1, $2, 'pending', $3, $4, NULL, NULL, NULL,
+          $5, $6, $7, $8, $9, $10,
+          $11, $12, $13
+        ) RETURNING *`,
+        [
+          tenantId,
+          id,
+          createdAt,
+          expiresAt,
+          input.sessionId,
+          input.agentId,
+          input.serverId,
+          input.toolName,
+          input.argsHash,
+          JSON.stringify(input.argsRedacted ?? {}),
+          input.riskLevel,
+          input.reason,
+          JSON.stringify(input.guardrailFlags ?? []),
+        ]
+      );
+      return res.rows[0];
+    });
+    return mapApprovalRow(row);
   }
 
   /**
    * @param {string} id
+   * @param {{ tenantId?: string }} [options]
    * @returns {Promise<import('./types.d.ts').ApprovalRequest | null>}
    */
-  async get(id) {
-    const res = await this.pool.query(
-      `UPDATE approvals
-       SET status = 'expired'
-       WHERE id = $1 AND status = 'pending' AND expires_at <= NOW()`,
-      [id]
-    );
-    void res;
-    const rowRes = await this.pool.query('SELECT * FROM approvals WHERE id = $1', [id]);
-    if (rowRes.rows.length === 0) return null;
-    return mapApprovalRow(rowRes.rows[0]);
+  async get(id, options = {}) {
+    const tenantId = assertValidTenantId(options.tenantId || DEFAULT_TENANT_ID);
+    const row = await withTenant(this.pool, tenantId, async (client) => {
+      await client.query(
+        `UPDATE approvals
+         SET status = 'expired'
+         WHERE id = $1 AND status = 'pending' AND expires_at <= NOW()`,
+        [id]
+      );
+      const rowRes = await client.query('SELECT * FROM approvals WHERE id = $1', [id]);
+      return rowRes.rows[0] || null;
+    });
+    return row ? mapApprovalRow(row) : null;
   }
 
   /**
-   * @param {{ status?: string; limit?: number }} [filter]
+   * @param {{ status?: string; limit?: number; tenantId?: string }} [filter]
    * @returns {Promise<import('./types.d.ts').ApprovalRequest[]>}
    */
   async list(filter = {}) {
-    await this.pool.query(
-      `UPDATE approvals
-       SET status = 'expired'
-       WHERE status = 'pending' AND expires_at <= NOW()`
-    );
-    const params = [];
-    let where = '';
-    if (filter.status) {
-      params.push(filter.status);
-      where = `WHERE status = $${params.length}`;
-    }
-    const limit = Math.min(Math.max(Number(filter.limit || 200), 1), 1000);
-    params.push(limit);
-    const res = await this.pool.query(
-      `SELECT * FROM approvals ${where} ORDER BY created_at DESC LIMIT $${params.length}`,
-      params
-    );
-    return res.rows.map(mapApprovalRow);
+    const tenantId = assertValidTenantId(filter.tenantId || DEFAULT_TENANT_ID);
+    const rows = await withTenant(this.pool, tenantId, async (client) => {
+      await client.query(
+        `UPDATE approvals
+         SET status = 'expired'
+         WHERE status = 'pending' AND expires_at <= NOW()`
+      );
+      const params = [];
+      let where = '';
+      if (filter.status) {
+        params.push(filter.status);
+        where = `WHERE status = $${params.length}`;
+      }
+      const limit = Math.min(Math.max(Number(filter.limit || 200), 1), 1000);
+      params.push(limit);
+      const res = await client.query(
+        `SELECT * FROM approvals ${where} ORDER BY created_at DESC LIMIT $${params.length}`,
+        params
+      );
+      return res.rows;
+    });
+    return rows.map(mapApprovalRow);
   }
 
   /**
    * Atomically resolves a pending, non-expired approval request.
    * @param {string} id
-   * @param {{ decision: 'approve' | 'reject'; reviewer: string; note?: string }} resolution
+   * @param {{ decision: 'approve' | 'reject'; reviewer: string; note?: string; tenantId?: string }} resolution
    * @returns {Promise<import('./types.d.ts').ApprovalRequest>}
    */
   async resolve(id, resolution) {
@@ -287,28 +305,32 @@ export class PostgresApprovalInbox {
       throw new ApprovalError("decision must be 'approve' or 'reject'", 400);
     }
 
+    const tenantId = assertValidTenantId(resolution.tenantId || DEFAULT_TENANT_ID);
     const nextStatus = resolution.decision === 'approve' ? 'approved' : 'rejected';
     const note = resolution.note ? String(resolution.note).slice(0, 1000) : null;
 
-    const res = await this.pool.query(
-      `UPDATE approvals
-       SET status = $2,
-           resolved_at = NOW(),
-           resolved_by = $3,
-           resolution_note = $4
-       WHERE id = $1
-         AND status = 'pending'
-         AND expires_at > NOW()
-       RETURNING *`,
-      [id, nextStatus, reviewer, note]
-    );
+    const updated = await withTenant(this.pool, tenantId, async (client) => {
+      const res = await client.query(
+        `UPDATE approvals
+         SET status = $2,
+             resolved_at = NOW(),
+             resolved_by = $3,
+             resolution_note = $4
+         WHERE id = $1
+           AND status = 'pending'
+           AND expires_at > NOW()
+         RETURNING *`,
+        [id, nextStatus, reviewer, note]
+      );
+      return res.rows[0] || null;
+    });
 
-    if (res.rows.length > 0) {
-      return mapApprovalRow(res.rows[0]);
+    if (updated) {
+      return mapApprovalRow(updated);
     }
 
     // Diagnose why the conditional update affected 0 rows.
-    const existing = await this.get(id);
+    const existing = await this.get(id, { tenantId });
     if (!existing) {
       throw new ApprovalError(`Approval request not found: ${id}`, 404);
     }
@@ -320,24 +342,29 @@ export class PostgresApprovalInbox {
    * Prevents TOCTOU double-execution across concurrent gateway replicas.
    * @param {string} id
    * @param {string} argsHash
+   * @param {{ tenantId?: string }} [options]
    */
-  async consumeIfValid(id, argsHash) {
-    const res = await this.pool.query(
-      `UPDATE approvals
-       SET status = 'consumed'
-       WHERE id = $1
-         AND status = 'approved'
-         AND args_hash = $2
-         AND expires_at > NOW()
-       RETURNING *`,
-      [id, argsHash]
-    );
+  async consumeIfValid(id, argsHash, options = {}) {
+    const tenantId = assertValidTenantId(options.tenantId || DEFAULT_TENANT_ID);
+    const consumed = await withTenant(this.pool, tenantId, async (client) => {
+      const res = await client.query(
+        `UPDATE approvals
+         SET status = 'consumed'
+         WHERE id = $1
+           AND status = 'approved'
+           AND args_hash = $2
+           AND expires_at > NOW()
+         RETURNING *`,
+        [id, argsHash]
+      );
+      return res.rows[0] || null;
+    });
 
-    if (res.rows.length > 0) {
-      return { valid: true, approval: mapApprovalRow(res.rows[0]) };
+    if (consumed) {
+      return { valid: true, approval: mapApprovalRow(consumed) };
     }
 
-    const existing = await this.get(id);
+    const existing = await this.get(id, { tenantId });
     if (!existing) {
       return { valid: false, reason: `Approval ${id} does not exist` };
     }

@@ -46,7 +46,12 @@ export class InMemoryRateLimiter {
 
 const SLIDING_WINDOW_LUA = `
 local key = KEYS[1]
-local now = tonumber(ARGV[1])
+local supplied_now = tonumber(ARGV[1])
+local now = supplied_now
+if not now or now <= 0 then
+  local t = redis.call('TIME')
+  now = (tonumber(t[1]) * 1000) + math.floor(tonumber(t[2]) / 1000)
+end
 local window_ms = tonumber(ARGV[2])
 local max_requests = tonumber(ARGV[3])
 local member = ARGV[4]
@@ -80,17 +85,17 @@ export class RedisRateLimiter {
   /**
    * @param {string} key
    * @param {{ maxRequests: number; windowSeconds: number }} limit
-   * @param {number} [nowMs]
+   * @param {number} [nowMs] Optional deterministic clock override; when omitted, Redis server TIME is used inside Lua.
    */
-  async check(key, limit, nowMs = Date.now()) {
+  async check(key, limit, nowMs) {
     const redisKey = `${this.prefix}${key}`;
     const windowMs = limit.windowSeconds * 1000;
-    const member = `${nowMs}-${crypto.randomUUID()}`;
+    const member = `${nowMs ?? 't'}-${crypto.randomUUID()}`;
     const [allowed, remaining, retryAfterMs] = await this.redis.eval(
       SLIDING_WINDOW_LUA,
       1,
       redisKey,
-      String(nowMs),
+      String(nowMs ?? 0),
       String(windowMs),
       String(limit.maxRequests),
       member
