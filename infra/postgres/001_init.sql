@@ -1,4 +1,4 @@
--- Aegis MCP Gateway - PostgreSQL Schema (Append-Only Audit Log + Approvals + Traces)
+-- NEXORA GUARD - PostgreSQL Schema (Append-Only Audit Log + Approvals + Traces)
 
 CREATE TABLE IF NOT EXISTS audit_logs (
   id              TEXT PRIMARY KEY,
@@ -146,4 +146,4 @@ CREATE TRIGGER trg_session_traces_append_only
 -- (mounted into /docker-entrypoint-initdb.d/002_app_role.sh in docker-compose.yml).
 -- The gateway connects as `nexora_app` (SELECT/INSERT on audit_logs; SELECT/INSERT and
 -- column-scoped UPDATE on approvals and session_traces; no DELETE, TRUNCATE, CREATE, or DDL).
--- Schema migrations remain restricted to the privileged owner role (`aegis`).
+-- Schema migrations remain restricted to the privileged owner role (`nexora`).

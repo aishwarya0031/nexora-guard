@@ -19,6 +19,7 @@ import { InMemoryPolicyStore, PostgresPolicyStore } from './policy-store.mjs';
 export async function createRuntimeStores(config, overrides = {}) {
   let pgPool = null;
   let redisClient = null;
+  let redisSubClient = null;
 
   /** @type {InMemoryAuditStore | JsonlAuditStore | PostgresAuditStore} */
   let auditStore;
@@ -47,12 +48,26 @@ export async function createRuntimeStores(config, overrides = {}) {
       } else {
         const pgModule = await import('pg');
         const Pool = pgModule.default?.Pool || pgModule.Pool;
-        pgPool = new Pool({ connectionString: config.databaseUrl });
+        const ssl =
+          config.pgSsl === 'require' || config.pgSsl === 'verify-full'
+            ? { rejectUnauthorized: config.pgSsl === 'verify-full' }
+            : config.isProduction && config.pgSsl !== 'disable'
+              ? { rejectUnauthorized: false }
+              : undefined;
+        pgPool = new Pool({
+          connectionString: config.databaseUrl,
+          max: config.pgPoolMax || 20,
+          idleTimeoutMillis: config.pgIdleTimeoutMs || 30_000,
+          connectionTimeoutMillis: config.pgConnectTimeoutMs || 5_000,
+          statement_timeout: config.pgStatementTimeoutMs || 15_000,
+          application_name: 'nexora-guard-gateway',
+          ...(ssl ? { ssl } : {}),
+        });
       }
       auditStore = new PostgresAuditStore(pgPool);
       approvalInbox = new PostgresApprovalInbox(pgPool, { ttlMs: config.approvalTtlMs });
       sessionRecorder = new PostgresSessionRecorder(pgPool);
-      agentRegistry = new PostgresAgentRegistry(pgPool);
+      agentRegistry = new PostgresAgentRegistry(pgPool, { apiKeyPepper: config.apiKeyPepper || '' });
       policyStore = new PostgresPolicyStore(pgPool);
       await auditStore.ping();
       auditBackend = 'postgres';
@@ -92,6 +107,13 @@ export async function createRuntimeStores(config, overrides = {}) {
       if (!ok) {
         throw new Error('Redis PING did not return PONG');
       }
+      // Dedicated subscriber connection for pub/sub (ng:auth:invalidate, ng:policy:changed).
+      if (typeof redisClient.duplicate === 'function') {
+        redisSubClient = redisClient.duplicate();
+      }
+      if (agentRegistry instanceof PostgresAgentRegistry) {
+        agentRegistry.attachRedis(redisClient, redisSubClient);
+      }
       rateLimitBackend = 'redis';
     } else if (config.requirePersistence) {
       throw new Error('REDIS_URL is required in persistent/production mode');
@@ -110,6 +132,12 @@ export async function createRuntimeStores(config, overrides = {}) {
   }
 
   async function close() {
+    if (agentRegistry instanceof PostgresAgentRegistry) {
+      await agentRegistry.detachRedis().catch(() => {});
+    }
+    if (redisSubClient && typeof redisSubClient.quit === 'function') {
+      await redisSubClient.quit().catch(() => {});
+    }
     if (redisClient && typeof redisClient.quit === 'function') {
       await redisClient.quit();
     }
@@ -119,6 +147,9 @@ export async function createRuntimeStores(config, overrides = {}) {
   }
 
   return {
+    pgPool,
+    redisClient,
+    redisSubClient,
     auditStore,
     approvalInbox,
     rateLimiter,

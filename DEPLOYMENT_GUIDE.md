@@ -15,7 +15,14 @@ cp .env.example .env
 chmod 600 .env
 ```
 
-Generate strong, URL-safe random passwords for `POSTGRES_PASSWORD` (privileged owner role `aegis`) and `POSTGRES_APP_PASSWORD` (restricted runtime role `nexora_app`), plus SHA-256 token hashes for `GATEWAY_ADMIN_TOKEN_HASHES` and `GATEWAY_AGENT_TOKEN_HASHES`:
+Generate strong, URL-safe random passwords for `POSTGRES_PASSWORD` (privileged owner role `nexora`) and `POSTGRES_APP_PASSWORD` (restricted runtime role `nexora_app`), plus `API_KEY_PEPPER` (at least 16 chars, required in production for HMAC-SHA256 `ngk_live_*` API keys), optional `METRICS_TOKEN`, and SHA-256 token hashes for `GATEWAY_ADMIN_TOKEN_HASHES` (and legacy `GATEWAY_AGENT_TOKEN_HASHES` if used):
+
+> **Compatibility note (`aegis` → `nexora`):** Fresh deployments default to PostgreSQL database/user `nexora` and Redis rate-limit prefix `nexora:rl:`. Existing v1.0.0 deployments whose persistent `pgdata` volume uses database/user `aegis` must set `POSTGRES_DB=aegis` and `POSTGRES_USER=aegis` in `.env` until migrated.
+
+Automatic startup sequence in `docker-compose.yml`:
+1. `postgres` initializes fresh volumes with `001_init.sql`, `002_app_role.sh`, and `003_agents_and_policies.sql`.
+2. `migrate` (separate one-shot job using the privileged owner role) runs `node-pg-migrate up` on `infra/migrations/` (`001`–`004`), safely idempotent on both fresh and existing databases.
+3. `gateway` starts only after `postgres` is healthy, `migrate` exits `0`, and `redis` is healthy, connecting as `nexora_app` and passing `/readyz`.
 
 ```bash
 node -e "import('./apps/gateway/src/auth.mjs').then(m => console.log(m.hashToken('replace-with-random-secret-min-16-chars')))"

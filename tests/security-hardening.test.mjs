@@ -221,10 +221,21 @@ test('validateConfig fails closed on startup in production when credentials or p
   });
   assert.throws(() => validateConfig(weakToken, { NODE_ENV: 'production', GATEWAY_ADMIN_TOKEN: 'dev-admin-token' }), /too short|placeholder/i);
 
+  const missingPepper = loadConfig({
+    NODE_ENV: 'production',
+    GATEWAY_ADMIN_TOKEN_HASHES: JSON.stringify({ alice: hashToken('strong-admin-secret-value-12345') }),
+    GATEWAY_AGENT_TOKEN_HASHES: JSON.stringify({ bot: hashToken('strong-agent-secret-value-12345') }),
+    DATABASE_URL: 'postgres://u:p@localhost/db',
+    REDIS_URL: 'redis://localhost:6379',
+    ALLOWED_ORIGINS: 'https://app.example.com',
+  });
+  assert.throws(() => validateConfig(missingPepper, { NODE_ENV: 'production' }), /API_KEY_PEPPER/);
+
   const validProd = loadConfig({
     NODE_ENV: 'production',
     GATEWAY_ADMIN_TOKEN_HASHES: JSON.stringify({ alice: hashToken('strong-admin-secret-value-12345') }),
     GATEWAY_AGENT_TOKEN_HASHES: JSON.stringify({ bot: hashToken('strong-agent-secret-value-12345') }),
+    API_KEY_PEPPER: 'strong-prod-pepper-at-least-16-chars',
     DATABASE_URL: 'postgres://u:p@localhost/db',
     REDIS_URL: 'redis://localhost:6379',
     ALLOWED_ORIGINS: 'https://app.example.com',
@@ -235,6 +246,7 @@ test('validateConfig fails closed on startup in production when credentials or p
     NODE_ENV: 'production',
     GATEWAY_ADMIN_TOKEN_HASHES: JSON.stringify({ alice: hashToken('strong-admin-secret-value-12345') }),
     GATEWAY_AGENT_TOKEN_HASHES: JSON.stringify({ bot: hashToken('strong-agent-secret-value-12345') }),
+    API_KEY_PEPPER: 'strong-prod-pepper-at-least-16-chars',
     DATABASE_URL: 'postgres://u:p@localhost/db',
     REDIS_URL: 'redis://localhost:6379',
     ALLOWED_ORIGINS: '*',
@@ -612,7 +624,7 @@ test('RedisRateLimiter contract: passes atomic Lua args, UUID member, and fails 
     },
     async eval(_lua, numKeys, key, now, windowMs, maxRequests, member) {
       assert.equal(numKeys, 1);
-      assert.equal(key, 'aegis:rl:agent:crm:get');
+      assert.equal(key, 'nexora:rl:agent:crm:get');
       assert.equal(windowMs, '60000');
       assert.equal(maxRequests, '2');
       members.push(member);

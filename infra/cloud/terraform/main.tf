@@ -76,8 +76,8 @@ resource "aws_db_instance" "postgres" {
   instance_class          = var.db_instance_class
   allocated_storage       = 20
   storage_encrypted       = true
-  db_name                 = "aegis"
-  username                = "aegis"
+  db_name                 = "nexora"
+  username                = "nexora"
   manage_master_user_password = true
   db_subnet_group_name    = aws_db_subnet_group.postgres.name
   vpc_security_group_ids  = [aws_security_group.postgres.id]

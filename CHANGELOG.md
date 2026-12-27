@@ -2,6 +2,25 @@
 
 All notable changes to **NEXORA GUARD** are documented in this file.
 
+## [Unreleased] — Phase 0 Foundations
+
+### Added
+- **Numbered Idempotent Migrations (`infra/migrations/`):** `node-pg-migrate` migrations `001_initial_schema` through `004_audit_verify_and_policy_versions`, executed by a dedicated `migrate` job in `docker-compose.yml` using the owner role (never as `nexora_app`).
+- **Fastify HTTP Layer (`apps/gateway/src/http/`):** Replaced the hand-written `http` router with Fastify, `zod` validation, `pino` JSON logs (secret redaction), `X-Request-Id` propagation, compact JSON, 1 MiB body limit, CORS allowlist, security headers, central typed error mapping, tolerant empty JSON parsing, and encapsulated pre-body admin authentication.
+- **Observability:** Added `GET /healthz`, `GET /readyz`, and Prometheus `GET /metrics` (`prom-client`, `ng_*` series, protected by `METRICS_TOKEN` or loopback-only in production).
+- **Indexed `ngk_live_*` Agent Auth:** HMAC-SHA256 keys peppered via `API_KEY_PEPPER`, unique indexed `key_prefix` lookup, 30s LRU cache, Redis pub/sub `ng:auth:invalidate` cross-replica invalidation, async throttled `last_used_at`, and cached `hasAnyAgents()` removing `registry.list()` from the hot path.
+- **O(1) `session_events` Table:** Normalized append-only child table with atomic `event_count` increment on `session_traces` and idempotent backfill from legacy JSONB `events`.
+- **Streaming Audit Verification:** Keyset-paginated `iterateAuditEntries()` + `verifyAuditChainStreaming()` with persisted `audit_verification_state`.
+- **Multi-Replica Policy Sync:** `policy_versions` table + `PolicySyncCoordinator` (Redis pub/sub `ng:policy:changed` + 30s poll fallback).
+- **Live Infrastructure Integration Tests & Benchmarks:** `tests/integration/live-infra.test.mjs`, `tests/phase0-http.test.mjs`, `autocannon` `--live` mode in `scripts/benchmark-gateway.mjs`, CI `postgres:16-alpine` + `redis:7-alpine` services, and `docs/PERFORMANCE.md`.
+
+### Changed
+- **Brand Rename (`aegis` → `nexora`):** Renamed packages (`nexora-guard`, `@nexora/gateway`, `@nexora/dashboard`), default Postgres DB/user (`nexora`), Redis rate-limit prefix (`nexora:rl:`), Compose/CI/Terraform defaults, and docs. Added compatibility note for existing v1.0.0 `aegis` volumes.
+- **Node 20 Compatibility:** Pinned `light-my-request` override to `6.6.0` (CJS `cookie@1.x`) so Fastify `app.inject()` works cleanly on Node `20.17.0`.
+
+### Fixed
+- Guarded raw percent-encoded traversal and malformed encodings before `light-my-request` URL normalization in `createGatewayServer()`.
+
 ## [1.0.0] — 2026-12-27
 
 ### Added

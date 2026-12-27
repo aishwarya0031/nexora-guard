@@ -15,6 +15,103 @@ export function computeAuditHash(entryWithoutHash) {
 }
 
 /**
+ * Async generator yielding audit entries in ascending sequence order using
+ * keyset pagination (`WHERE seq > $1 ORDER BY seq ASC LIMIT $2`).
+ * Constant memory even for millions of rows — never executes unbounded SELECT *.
+ * @param {{ query: (text: string, params?: unknown[]) => Promise<{ rows: Record<string, unknown>[] }> }} pool
+ * @param {{ afterSeq?: number; batchSize?: number }} [options]
+ */
+export async function* iterateAuditEntries(pool, { afterSeq = 0, batchSize = 500 } = {}) {
+  const safeBatch = Math.min(Math.max(Math.trunc(Number(batchSize) || 500), 1), 2000);
+  let cursor = Math.max(Math.trunc(Number(afterSeq) || 0), 0);
+  while (true) {
+    const res = await pool.query(
+      'SELECT * FROM audit_logs WHERE seq > $1 ORDER BY seq ASC LIMIT $2',
+      [cursor, safeBatch]
+    );
+    if (res.rows.length === 0) break;
+    for (const row of res.rows) {
+      const entry = mapPgAuditRow(row);
+      cursor = entry.seq;
+      yield entry;
+    }
+    if (res.rows.length < safeBatch) break;
+  }
+}
+
+/**
+ * Maps a PostgreSQL `audit_logs` row to `AuditEntry`.
+ * @param {Record<string, unknown>} row
+ * @returns {import('./types.d.ts').AuditEntry}
+ */
+function mapPgAuditRow(row) {
+  return {
+    id: String(row.id),
+    seq: Number(row.seq),
+    timestamp: row.timestamp instanceof Date ? row.timestamp.toISOString() : String(row.timestamp),
+    sessionId: String(row.session_id),
+    agentId: String(row.agent_id),
+    serverId: String(row.server_id),
+    toolName: String(row.tool_name),
+    argsHash: String(row.args_hash),
+    argsRedacted: row.args_redacted,
+    decision: /** @type {import('./types.d.ts').Decision} */ (String(row.decision)),
+    riskLevel: /** @type {import('./types.d.ts').RiskLevel} */ (String(row.risk_level)),
+    reason: String(row.reason),
+    latencyMs: Number(row.latency_ms),
+    approvalId: row.approval_id === null || row.approval_id === undefined ? null : String(row.approval_id),
+    guardrailFlags: /** @type {import('./types.d.ts').GuardrailFinding[]} */ (row.guardrail_flags || []),
+    redactions: /** @type {import('./types.d.ts').RedactionSummary} */ (row.redactions || { count: 0, categories: {} }),
+    resultSummary: row.result_summary === null || row.result_summary === undefined ? null : String(row.result_summary),
+    metadata: /** @type {Record<string, unknown>} */ (row.metadata || {}),
+    prevHash: String(row.prev_hash),
+    entryHash: String(row.entry_hash),
+  };
+}
+
+/**
+ * Streams and verifies the PostgreSQL audit hash chain incrementally in bounded batches.
+ * Persists `last_verified_seq` / `last_verified_head_hash` in `audit_verification_state` when present.
+ * @param {PostgresAuditStore} store
+ * @param {{ batchSize?: number }} [options]
+ */
+export async function verifyAuditChainStreaming(store, { batchSize = 500 } = {}) {
+  let expectedPrevHash = GENESIS_HASH;
+  let count = 0;
+  let lastSeq = 0;
+
+  for await (const entry of iterateAuditEntries(store.pool, { afterSeq: 0, batchSize })) {
+    if (entry.prevHash !== expectedPrevHash) {
+      return {
+        valid: false,
+        brokenAtIndex: count,
+        auditId: entry.id,
+        reason: `prevHash mismatch at seq ${entry.seq}`,
+      };
+    }
+    const { entryHash, ...rest } = entry;
+    const recomputed = computeAuditHash(rest);
+    if (recomputed !== entryHash) {
+      return {
+        valid: false,
+        brokenAtIndex: count,
+        auditId: entry.id,
+        reason: `entryHash mismatch at seq ${entry.seq}`,
+      };
+    }
+    expectedPrevHash = entryHash;
+    lastSeq = entry.seq;
+    count += 1;
+  }
+
+  // Best-effort persist verification checkpoint (table exists after migration 004).
+  if (typeof store.recordVerificationState === 'function') {
+    await store.recordVerificationState(lastSeq, expectedPrevHash).catch(() => {});
+  }
+  return { valid: true, count, headHash: expectedPrevHash, lastVerifiedSeq: lastSeq };
+}
+
+/**
  * Verifies integrity of an ordered array of audit entries.
  * @param {import('./types.d.ts').AuditEntry[]} entries
  */
@@ -274,5 +371,42 @@ export class PostgresAuditStore {
   async ping() {
     await this.pool.query('SELECT 1');
     return true;
+  }
+
+  /**
+   * Keyset-paginated async iterator over `audit_logs` (constant memory).
+   * @param {{ afterSeq?: number; batchSize?: number }} [options]
+   */
+  iterate(options = {}) {
+    return iterateAuditEntries(this.pool, options);
+  }
+
+  /**
+   * @param {number} lastSeq
+   * @param {string} headHash
+   */
+  async recordVerificationState(lastSeq, headHash) {
+    await this.pool.query(
+      `INSERT INTO audit_verification_state (id, last_verified_seq, last_verified_head_hash, last_verified_at)
+       VALUES (1, $1, $2, NOW())
+       ON CONFLICT (id) DO UPDATE
+       SET last_verified_seq = EXCLUDED.last_verified_seq,
+           last_verified_head_hash = EXCLUDED.last_verified_head_hash,
+           last_verified_at = NOW()`,
+      [lastSeq, headHash]
+    );
+  }
+
+  async getVerificationState() {
+    const res = await this.pool.query(
+      'SELECT last_verified_seq, last_verified_head_hash, last_verified_at FROM audit_verification_state WHERE id = 1'
+    );
+    if (res.rows.length === 0) return null;
+    const r = res.rows[0];
+    return {
+      lastVerifiedSeq: Number(r.last_verified_seq || 0),
+      lastVerifiedHeadHash: String(r.last_verified_head_hash || GENESIS_HASH),
+      lastVerifiedAt: r.last_verified_at instanceof Date ? r.last_verified_at.toISOString() : String(r.last_verified_at || ''),
+    };
   }
 }

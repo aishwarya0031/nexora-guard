@@ -1,8 +1,90 @@
 import crypto from 'node:crypto';
 import { hashToken, sha256Digest } from './auth.mjs';
+import { AUTH_INVALIDATE_CHANNEL } from './policy-sync.mjs';
 
 export const SAFE_AGENT_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
+const NGK_LIVE_RE = /^ngk_live_([a-zA-Z0-9]{8})_([A-Za-z0-9_-]{32,})$/;
+
+/**
+ * Simple bounded LRU cache with TTL for authenticated API key lookups.
+ * Stores `{ agentId, status, expiresAtMs, cachedUntilMs }` keyed by HMAC/SHA hash.
+ */
+class AuthLruCache {
+  /** @param {{ maxSize?: number; ttlMs?: number }} [opts] */
+  constructor({ maxSize = 10_000, ttlMs = 30_000 } = {}) {
+    this.maxSize = maxSize;
+    this.ttlMs = ttlMs;
+    /** @type {Map<string, { agentId: string; status: 'active' | 'disabled'; expiresAt: string | null; cachedUntil: number }>} */
+    this.map = new Map();
+  }
+
+  /** @param {string} keyHash */
+  get(keyHash) {
+    const entry = this.map.get(keyHash);
+    if (!entry) return null;
+    if (Date.now() > entry.cachedUntil) {
+      this.map.delete(keyHash);
+      return null;
+    }
+    // Promote to MRU
+    this.map.delete(keyHash);
+    this.map.set(keyHash, entry);
+    return entry;
+  }
+
+  /**
+   * @param {string} keyHash
+   * @param {{ agentId: string; status: 'active' | 'disabled'; expiresAt: string | null }} val
+   */
+  set(keyHash, val) {
+    if (this.map.has(keyHash)) this.map.delete(keyHash);
+    while (this.map.size >= this.maxSize) {
+      const oldest = this.map.keys().next().value;
+      if (oldest === undefined) break;
+      this.map.delete(oldest);
+    }
+    this.map.set(keyHash, { ...val, cachedUntil: Date.now() + this.ttlMs });
+  }
+
+  /** @param {string} agentId */
+  invalidateByAgent(agentId) {
+    for (const [k, v] of this.map.entries()) {
+      if (v.agentId === agentId) this.map.delete(k);
+    }
+  }
+
+  clear() {
+    this.map.clear();
+  }
+}
+
+/**
+ * Computes HMAC-SHA256 hex digest using the server pepper.
+ * Falls back to plain SHA-256 only when pepper is empty (dev/tests; prod validates pepper required).
+ * @param {string} token
+ * @param {string} pepper
+ */
+export function computeKeyHash(token, pepper = '') {
+  if (pepper) {
+    return crypto.createHmac('sha256', pepper).update(token, 'utf8').digest('hex');
+  }
+  return hashToken(token).toLowerCase();
+}
+
+/**
+ * Generates a high-entropy CSPRNG agent API key (`ngk_live_<8-char-prefix>_<32+-random>`).
+ * Returns plaintext (shown ONCE to admin), indexed `keyPrefix`, peppered `keyHash`, and legacy `tokenHash`.
+ * @param {string} [pepper]
+ */
+export function generateAgentCredential(pepper = '') {
+  const prefix = crypto.randomBytes(6).toString('base64url').replace(/[^a-zA-Z0-9]/g, 'A').slice(0, 8);
+  const secret = crypto.randomBytes(24).toString('base64url'); // 32 base64url chars (192 bits + 48 prefix)
+  const token = `ngk_live_${prefix}_${secret}`;
+  const keyHash = computeKeyHash(token, pepper);
+  const tokenHash = hashToken(token).toLowerCase();
+  return { token, tokenHash, keyPrefix: prefix, keyHash };
+}
 
 /**
  * Typed error with HTTP status code for agent registry & policy admin operations.
@@ -19,16 +101,6 @@ export class RegistryError extends Error {
     this.statusCode = statusCode;
     this.code = code;
   }
-}
-
-/**
- * Generates a high-entropy CSPRNG agent credential token (`nxg_` + 256-bit base64url).
- * Returns both plaintext (to display once to the admin) and lowercase SHA-256 hex hash.
- */
-export function generateAgentCredential() {
-  const token = `nxg_${crypto.randomBytes(32).toString('base64url')}`;
-  const tokenHash = hashToken(token).toLowerCase();
-  return { token, tokenHash };
 }
 
 /**
@@ -151,6 +223,10 @@ export class InMemoryAgentRegistry {
   /** @param {string} agentId */
   async has(agentId) {
     return this.agents.has(agentId);
+  }
+
+  async hasAnyAgents() {
+    return this.agents.size > 0;
   }
 
   /** @param {string} agentId */
@@ -286,15 +362,93 @@ function mapPgAgentRow(row) {
 }
 
 /**
- * PostgreSQL-backed persistent Agent Registry.
- * Stores SHA-256 token hashes only; never exposes `token_hash` in public projections.
+ * PostgreSQL-backed persistent Agent Registry with:
+ * - Indexed `key_prefix` lookup + peppered HMAC-SHA256 `key_hash` (constant-time compare)
+ * - In-memory LRU cache (TTL 30 s) keyed by key hash
+ * - Redis pub/sub invalidation (`ng:auth:invalidate`) across replicas
+ * - Async throttled `last_used_at` updates (max once/60s per agent)
+ * - Cached `hasAnyAgents()` so `list()` is NEVER called on the request hot path
+ * - Backward-compatible fallback to legacy SHA-256 `token_hash`
  */
 export class PostgresAgentRegistry {
   /**
    * @param {{ query: (text: string, params?: unknown[]) => Promise<{ rows: Record<string, unknown>[] }> }} pool
+   * @param {{ apiKeyPepper?: string; cacheTtlMs?: number }} [options]
    */
-  constructor(pool) {
+  constructor(pool, options = {}) {
     this.pool = pool;
+    this.apiKeyPepper = options.apiKeyPepper || '';
+    this.authCache = new AuthLruCache({ maxSize: 10_000, ttlMs: options.cacheTtlMs ?? 30_000 });
+    /** @type {Map<string, number>} */
+    this.lastUsedWriteMs = new Map();
+    /** @type {{ value: boolean; expiresAt: number } | null} */
+    this._hasAnyCache = null;
+    /** @type {any} */
+    this.redisPub = null;
+    /** @type {any} */
+    this.redisSub = null;
+    this._boundInvalidation = (ch, msg) => {
+      if (ch !== AUTH_INVALIDATE_CHANNEL) return;
+      try {
+        const parsed = JSON.parse(String(msg || '{}'));
+        if (parsed.agentId) this.authCache.invalidateByAgent(String(parsed.agentId));
+        else this.authCache.clear();
+        this._hasAnyCache = null;
+      } catch {
+        this.authCache.clear();
+      }
+    };
+  }
+
+  /**
+   * @param {any} redisPub
+   * @param {any} redisSub
+   */
+  attachRedis(redisPub, redisSub) {
+    this.redisPub = redisPub || null;
+    this.redisSub = redisSub || null;
+    if (this.redisSub && typeof this.redisSub.on === 'function' && typeof this.redisSub.subscribe === 'function') {
+      this.redisSub.on('message', this._boundInvalidation);
+      this.redisSub.subscribe(AUTH_INVALIDATE_CHANNEL).catch(() => {});
+    }
+  }
+
+  async detachRedis() {
+    if (this.redisSub && typeof this.redisSub.unsubscribe === 'function') {
+      await this.redisSub.unsubscribe(AUTH_INVALIDATE_CHANNEL).catch(() => {});
+    }
+  }
+
+  /** @param {string} agentId */
+  async _invalidate(agentId) {
+    this.authCache.invalidateByAgent(agentId);
+    this._hasAnyCache = null;
+    if (this.redisPub && typeof this.redisPub.publish === 'function') {
+      await this.redisPub
+        .publish(AUTH_INVALIDATE_CHANNEL, JSON.stringify({ agentId, ts: Date.now() }))
+        .catch(() => {});
+    }
+  }
+
+  /** @param {string} agentId */
+  _touchLastUsedAsync(agentId) {
+    const now = Date.now();
+    const prev = this.lastUsedWriteMs.get(agentId) || 0;
+    if (now - prev < 60_000) return;
+    this.lastUsedWriteMs.set(agentId, now);
+    this.pool
+      .query('UPDATE agents SET last_used_at = NOW() WHERE agent_id = $1', [agentId])
+      .catch(() => {});
+  }
+
+  async hasAnyAgents() {
+    if (this._hasAnyCache && Date.now() < this._hasAnyCache.expiresAt) {
+      return this._hasAnyCache.value;
+    }
+    const res = await this.pool.query('SELECT EXISTS (SELECT 1 FROM agents LIMIT 1) AS any_agent');
+    const value = Boolean(res.rows[0]?.any_agent);
+    this._hasAnyCache = { value, expiresAt: Date.now() + 30_000 };
+    return value;
   }
 
   /** @param {string} agentId */
@@ -333,18 +487,19 @@ export class PostgresAgentRegistry {
     const displayName = sanitizeTextField(input?.displayName, 'displayName', 100, true);
     const description = sanitizeTextField(input?.description, 'description', 500, false);
 
-    const { token, tokenHash } = generateAgentCredential();
+    const { token, tokenHash, keyPrefix, keyHash } = generateAgentCredential(this.apiKeyPepper);
     const now = new Date().toISOString();
     try {
       const res = await this.pool.query(
         `INSERT INTO agents (
-          agent_id, display_name, description, status, token_hash, token_version,
-          token_rotated_at, created_at, updated_at
-        ) VALUES ($1, $2, $3, 'active', $4, 1, $5, $5, $5)
+          agent_id, display_name, description, status, token_hash, key_prefix, key_hash,
+          token_version, token_rotated_at, created_at, updated_at
+        ) VALUES ($1, $2, $3, 'active', $4, $5, $6, 1, $7, $7, $7)
         RETURNING agent_id, display_name, description, status, token_hash, token_version,
                   token_rotated_at, created_at, updated_at`,
-        [agentId, displayName, description, tokenHash, now]
+        [agentId, displayName, description, tokenHash, keyPrefix, keyHash, now]
       );
+      await this._invalidate(agentId);
       return { agent: toPublicAgent(mapPgAgentRow(res.rows[0]), 'registry'), token };
     } catch (err) {
       const code = /** @type {{ code?: string }} */ (err)?.code;
@@ -406,27 +561,32 @@ export class PostgresAgentRegistry {
     if (res.rows.length === 0) {
       throw new RegistryError(`Agent '${cleanId}' not found`, 404, 'AGENT_NOT_FOUND');
     }
+    await this._invalidate(cleanId);
     return toPublicAgent(mapPgAgentRow(res.rows[0]), 'registry');
   }
 
   /** @param {string} agentId */
   async rotateToken(agentId) {
     const cleanId = assertValidAgentId(agentId);
-    const { token, tokenHash } = generateAgentCredential();
+    const { token, tokenHash, keyPrefix, keyHash } = generateAgentCredential(this.apiKeyPepper);
     const res = await this.pool.query(
       `UPDATE agents
        SET token_hash = $2,
+           key_prefix = $3,
+           key_hash = $4,
+           revoked_at = NULL,
            token_version = token_version + 1,
            token_rotated_at = NOW(),
            updated_at = NOW()
        WHERE agent_id = $1
        RETURNING agent_id, display_name, description, status, token_hash, token_version,
                  token_rotated_at, created_at, updated_at`,
-      [cleanId, tokenHash]
+      [cleanId, tokenHash, keyPrefix, keyHash]
     );
     if (res.rows.length === 0) {
       throw new RegistryError(`Agent '${cleanId}' not found`, 404, 'AGENT_NOT_FOUND');
     }
+    await this._invalidate(cleanId);
     return { agent: toPublicAgent(mapPgAgentRow(res.rows[0]), 'registry'), token };
   }
 
@@ -436,6 +596,9 @@ export class PostgresAgentRegistry {
     const res = await this.pool.query(
       `UPDATE agents
        SET token_hash = NULL,
+           key_prefix = NULL,
+           key_hash = NULL,
+           revoked_at = NOW(),
            token_version = token_version + 1,
            updated_at = NOW()
        WHERE agent_id = $1
@@ -446,16 +609,65 @@ export class PostgresAgentRegistry {
     if (res.rows.length === 0) {
       throw new RegistryError(`Agent '${cleanId}' not found`, 404, 'AGENT_NOT_FOUND');
     }
+    await this._invalidate(cleanId);
     return toPublicAgent(mapPgAgentRow(res.rows[0]), 'registry');
   }
 
   /**
-   * Authenticates a plaintext Bearer token via SHA-256 hash lookup.
-   * Uses constant-time digest comparison and rejects disabled or revoked agents.
+   * Authenticates a plaintext API key using ONE indexed prefix lookup + constant-time
+   * HMAC-SHA256 comparison (with 30s LRU cache + Redis pub/sub invalidation).
+   * Falls back to legacy SHA-256 `token_hash` lookup for older v1.0.0 keys.
    * @param {string | null | undefined} token
    */
   async authenticateToken(token) {
     if (!token) return null;
+
+    const ngkMatch = token.match(NGK_LIVE_RE);
+    if (ngkMatch) {
+      const prefix = ngkMatch[1];
+      const keyHash = computeKeyHash(token, this.apiKeyPepper);
+      const cached = this.authCache.get(keyHash);
+      if (cached) {
+        if (cached.status !== 'active') return null;
+        if (cached.expiresAt && Date.now() > Date.parse(cached.expiresAt)) return null;
+        this._touchLastUsedAsync(cached.agentId);
+        return {
+          id: cached.agentId,
+          role: /** @type {'agent'} */ ('agent'),
+          authMethod: /** @type {'registry_token'} */ ('registry_token'),
+        };
+      }
+
+      const res = await this.pool.query(
+        `SELECT agent_id, status, key_hash, expires_at
+         FROM agents
+         WHERE key_prefix = $1 AND revoked_at IS NULL`,
+        [prefix]
+      );
+      if (res.rows.length === 0) return null;
+      const row = res.rows[0];
+      const storedHash = typeof row.key_hash === 'string' ? row.key_hash.trim() : '';
+      if (!SHA256_HEX_RE.test(storedHash)) return null;
+      const expectedBuf = Buffer.from(storedHash, 'hex');
+      const actualBuf = Buffer.from(keyHash, 'hex');
+      if (expectedBuf.length !== actualBuf.length || !crypto.timingSafeEqual(expectedBuf, actualBuf)) {
+        return null;
+      }
+      const agentId = String(row.agent_id);
+      const status = /** @type {'active' | 'disabled'} */ (row.status === 'disabled' ? 'disabled' : 'active');
+      const expiresAt = row.expires_at instanceof Date ? row.expires_at.toISOString() : row.expires_at ? String(row.expires_at) : null;
+      this.authCache.set(keyHash, { agentId, status, expiresAt });
+      if (status !== 'active') return null;
+      if (expiresAt && Date.now() > Date.parse(expiresAt)) return null;
+      this._touchLastUsedAsync(agentId);
+      return {
+        id: agentId,
+        role: /** @type {'agent'} */ ('agent'),
+        authMethod: /** @type {'registry_token'} */ ('registry_token'),
+      };
+    }
+
+    // Legacy v1.0.0 SHA-256 `token_hash` fallback
     const candidateHash = hashToken(token).toLowerCase();
     const res = await this.pool.query(
       `SELECT agent_id, status, token_hash

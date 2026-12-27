@@ -92,6 +92,13 @@ export function loadConfig(env = process.env) {
     policyPath: env.POLICY_PATH || defaultPolicyPath,
     databaseUrl: String(env.DATABASE_URL || '').trim(),
     redisUrl: String(env.REDIS_URL || '').trim(),
+    pgPoolMax: Number(env.PG_POOL_MAX || 20),
+    pgIdleTimeoutMs: Number(env.PG_IDLE_TIMEOUT_MS || 30_000),
+    pgConnectTimeoutMs: Number(env.PG_CONNECT_TIMEOUT_MS || 5_000),
+    pgStatementTimeoutMs: Number(env.PG_STATEMENT_TIMEOUT_MS || 15_000),
+    pgSsl: String(env.PG_SSL || '').trim().toLowerCase(),
+    apiKeyPepper: String(env.API_KEY_PEPPER || '').trim(),
+    metricsToken: String(env.METRICS_TOKEN || '').trim(),
     auditFilePath: String(env.AUDIT_FILE_PATH || '').trim(),
     approvalTtlMs: Number(env.APPROVAL_TTL_MS || 5 * 60 * 1000),
     // Retain raw presence check only; never expose credentials in responses or logs.
@@ -138,6 +145,12 @@ export function validateConfig(config, env = process.env) {
   if (!['mock', 'mcp'].includes(config.upstreamMode)) {
     errors.push(`Invalid UPSTREAM_MODE '${config.upstreamMode}': expected 'mock' or 'mcp'`);
   }
+  if (!Number.isInteger(config.pgPoolMax) || config.pgPoolMax < 1 || config.pgPoolMax > 200) {
+    errors.push(`Invalid PG_POOL_MAX: ${config.pgPoolMax}`);
+  }
+  if (!['', 'disable', 'require', 'verify-full'].includes(config.pgSsl)) {
+    errors.push(`Invalid PG_SSL '${config.pgSsl}': expected disable, require, or verify-full`);
+  }
   if (config.upstreamMode === 'mcp' && config.mcpUpstreamServers.length === 0) {
     errors.push('UPSTREAM_MODE=mcp requires at least one server in MCP_UPSTREAM_SERVERS');
   }
@@ -183,6 +196,12 @@ export function validateConfig(config, env = process.env) {
   }
 
   if (config.isProduction) {
+    if (config.apiKeyPepper && config.apiKeyPepper.length < MIN_PROD_TOKEN_LENGTH) {
+      errors.push(`API_KEY_PEPPER must be at least ${MIN_PROD_TOKEN_LENGTH} chars in production.`);
+    }
+    if (!config.apiKeyPepper && env.REQUIRE_API_KEY_PEPPER !== 'false') {
+      errors.push('Missing mandatory API_KEY_PEPPER in production (required for HMAC-SHA256 ngk_live_* API keys).');
+    }
     if (config.allowInsecureDevAuth) {
       errors.push('ALLOW_INSECURE_DEV_AUTH cannot be enabled in production');
     }
