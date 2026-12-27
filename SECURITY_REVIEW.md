@@ -34,17 +34,18 @@
 
 ## 3. Automated Security Checks & Honest Evaluation Scope
 
-- **`zod` High-Severity Advisory (`GHSA-mrhx-c7xc-m3w5`, CVSS 7.5) — RESOLVED:** Upgraded `zod` from `3.25.76` to **`4.6.7`**. `npm audit --omit=dev --audit-level=high` reports **`0` vulnerabilities** in both `apps/gateway` and `apps/dashboard`; CI blocks PRs on high/critical advisories.
-- **Heuristic prompt-injection evaluation (`evals/`):** Guardrails in `apps/gateway/src/guardrails.mjs` are **regex and obfuscation heuristics**, NOT semantic security guarantees.
-  - `evals/attacks-v2.json` was previously used to tune detectors, so **its `100%` score must NOT be quoted as unbiased real-world accuracy**.
-  - Starting in Phase 2.5 (`phase2.5/readiness`), the corpus is split 50/50 into `evals/attacks-v2-tune.json` (`152` attacks / `150` benign) and `evals/attacks-v2-heldout.json` (`148` attacks / `150` benign), locked by SHA-256 in `evals/heldout-lock.json` and enforced in CI by `node evals/check-heldout-integrity.mjs --strict-rules`.
-  - Because both splits derive from the previously tuned `attacks-v2.json`, treat them strictly as **regression checks**. Unseen accuracy requires external public datasets (see [evals/DATASETS.md](./evals/DATASETS.md) and `evals/download-public-datasets.mjs`).
-- **`npm run eval` (v1 starter) & `npm run eval:replay`:** Deterministic regression checks only (30 starter synthetic attacks, 15 benign, 3 deliberate policy regressions).
+- **`zod` High-Severity Advisory (`GHSA-mrhx-c7xc-m3w5`, CVSS 7.5) — RESOLVED:** Upgraded `zod` to **`4.6.7`** (`0` high/critical advisories in `apps/gateway` and `apps/dashboard`; CI blocks on high/critical advisories).
+- **External unseen evaluation (`microsoft/BIPIA`, MIT, commit `a004b69ec0dd446e0afd461d98cb5e96e120a5d0`):**
+  - Method: `node evals/run-eval-external.mjs` (75 attack instructions appended to real `benchmark/email/test.jsonl` contexts; 150 untouched email/table benign contexts; detected iff `severity === 'critical'` or `action === 'quarantine'`).
+  - **Measured result: `0 / 75` attacks detected (`0.0%` recall, 5/5 missed in all 15 categories), `0 / 150` benign false positives (`0.0%` FPR).**
+  - The default regex scanner does **NOT** protect against indirect prompt injection in general. **Deterministic controls** (fail-closed permissions, single-use `argsHash`-bound human approvals, upstream tool pinning, least-privilege DB roles, and tamper-evident audit logging) are the **primary security boundary**. See [docs/EVALS.md](./docs/EVALS.md).
+- **Pluggable content scanner (`apps/gateway/src/scanners/`):** Default regex scanner + optional external HTTP classifier adapter with timeout and configurable `failMode: 'closed' | 'open'`.
+- **In-distribution synthetic regression checks (NOT unbiased accuracy):** `evals/attacks-v2-tune.json` (`152`/`150`) and SHA-256-locked `evals/attacks-v2-heldout.json` (`148`/`150`), both derived from `evals/attacks-v2.json` (previously tuned against), plus `evals/attacks.json` (`30`/`15`) and `eval:replay` (`3/3`).
 
 ## 4. Remaining Risks & Limitations
 
-- **Heuristic prompt-injection defense:** Regex and obfuscation detectors are a fast first layer, not a complete semantic defense against novel paraphrased or multi-turn attacks. Strict least-privilege policy and human approval remain the primary boundary.
-- **Email SMTP adapter:** `console` (redacted, zero token logging) and `resend` (HTTP API) are implemented; `smtp` requires an injectable transport adapter until a dedicated SMTP library/relay is added.
-- **SSO / OIDC / MFA:** Cookie auth (`ng_session` + `X-CSRF-Token`), email verification, password reset, role-capped invitations, login rate limiting, lockout (`423`), password policy, and session revocation are implemented; enterprise OIDC/SSO and MFA remain pending.
-- **Single-node SSE ring buffer:** Live `GET /v1/events` fans out across replicas via Redis pub/sub (`ng:events:<tenantId>`), while `Last-Event-ID` replay uses a bounded per-process ring buffer (`100` events/tenant) rather than a persistent Redis Stream.
+- **Default regex scanner recall on unseen indirect prompt injection (`0%` on BIPIA):** Never rely on regex scanning as the primary defense; enforce deterministic permissions, approvals, and tool pinning.
+- **Email delivery unverified:** `console` driver (token-free) is tested; real `resend` API and `smtp` delivery against a live provider remain unverified.
+- **SSE (`GET /v1/events`) not load-tested:** Two-replica Redis pub/sub tenant isolation is verified live, but high-connection load testing and persistent Redis Streams replay are pending.
+- **SSO / OIDC / MFA:** Async `scrypt2` hashing with transparent legacy upgrade, per-`(account, IP)` progressive backoff + owner email notice, `TRUST_PROXY`, email verification, password reset, role-capped invitations, password policy, and session revocation are implemented; enterprise OIDC/SSO and MFA remain pending.
 - **No external penetration test yet:** Commission an independent assessment before regulated enterprise production deployment.

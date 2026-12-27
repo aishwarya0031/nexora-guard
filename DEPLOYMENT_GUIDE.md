@@ -53,6 +53,12 @@ Automatic startup sequence on a fresh PostgreSQL volume:
 curl -s http://127.0.0.1:8080/api/health
 ```
 
+### Reverse Proxy & `TRUST_PROXY`
+
+When deploying behind a reverse proxy (ALB, Caddy, nginx, Cloudflare):
+- Set **`TRUST_PROXY=true`** so Fastify reads the real client IP from `X-Forwarded-For` for authentication rate limiting and per-`(account, IP)` progressive backoff.
+- **Security warning:** Leave `TRUST_PROXY=false` (the default) when the gateway is reachable directly without a proxy that strips/overwrites client-supplied `X-Forwarded-For` headers—otherwise attackers can spoof IPs to bypass rate limits.
+
 Expected: `status: "ok"` with all 6 backends (`postgres` for audit, approvals, sessions, agents, policy; `redis` for rate limiting).
 Open the dashboard at `http://localhost:5173`, enter your admin Bearer token, and click **Connect**.
 
