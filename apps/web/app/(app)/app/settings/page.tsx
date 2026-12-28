@@ -2,11 +2,13 @@
 
 import React, { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Copy, Mail, Plus, RotateCw, Trash2 } from 'lucide-react';
+import { Mail, Plus, RotateCw, Trash2 } from 'lucide-react';
 import { api, ApiError } from '@/lib/api';
 import type { MemberRecord, UserSessionRecord, WebhookDelivery, WebhookEndpoint } from '@/lib/types';
 import { formatRelative } from '@/lib/utils';
 import { Badge, Button, Card, Input } from '@/components/ui/primitives';
+import { ConfirmDialog } from '@/components/ui/Dialog';
+import { CopyButton } from '@/components/ui/CopyButton';
 import { useToast } from '@/components/Providers';
 import { useAppSession } from '@/components/app/AppContext';
 import { QueryError } from '@/components/app/QueryError';
@@ -23,6 +25,8 @@ export default function SettingsPage() {
   const [hookName, setHookName] = useState('');
   const [hookUrl, setHookUrl] = useState('');
   const [revealedSecret, setRevealedSecret] = useState<string | null>(null);
+  const [confirmDeleteHook, setConfirmDeleteHook] = useState<WebhookEndpoint | null>(null);
+  const [confirmRevokeAll, setConfirmRevokeAll] = useState(false);
 
   const {
     data: membersData,
@@ -109,6 +113,7 @@ export default function SettingsPage() {
   const deleteHook = useMutation({
     mutationFn: (id: string) => api(`/api/webhooks/${encodeURIComponent(id)}`, { method: 'DELETE' }),
     onSuccess: () => {
+      setConfirmDeleteHook(null);
       queryClient.invalidateQueries({ queryKey: ['webhooks'] });
       pushToast('Webhook deleted', 'review');
     },
@@ -139,8 +144,10 @@ export default function SettingsPage() {
   const revokeAll = useMutation({
     mutationFn: () => api('/api/auth/sessions/revoke-all', { method: 'POST', body: JSON.stringify({}) }),
     onSuccess: () => {
+      setConfirmRevokeAll(false);
       window.location.assign('/login');
     },
+    onError: (err) => pushToast(err instanceof ApiError ? err.message : 'Failed to revoke sessions', 'block'),
   });
 
   const resendVerify = useMutation({
@@ -242,13 +249,13 @@ export default function SettingsPage() {
               <code className="flex-1 rounded bg-bg border border-line px-2 py-1 font-mono break-all">
                 {revealedSecret}
               </code>
-              <Button
-                size="sm"
+              <CopyButton
+                value={revealedSecret}
                 variant="review"
-                onClick={() => navigator.clipboard.writeText(revealedSecret).then(() => pushToast('Copied', 'allow'))}
-              >
-                <Copy className="h-3.5 w-3.5" />
-              </Button>
+                size="sm"
+                onCopied={() => pushToast('Copied', 'allow')}
+                onCopyError={() => pushToast('Copy manually from the box', 'review')}
+              />
             </div>
           </div>
         )}
@@ -290,7 +297,12 @@ export default function SettingsPage() {
                   <div className="font-mono text-muted">{ep.url}</div>
                 </div>
                 {isAdmin && (
-                  <Button size="sm" variant="danger" onClick={() => deleteHook.mutate(ep.id)}>
+                  <Button
+                    size="sm"
+                    variant="danger"
+                    aria-label={`Delete webhook ${ep.name}`}
+                    onClick={() => setConfirmDeleteHook(ep)}
+                  >
                     <Trash2 className="h-3.5 w-3.5" />
                   </Button>
                 )}
@@ -359,7 +371,7 @@ export default function SettingsPage() {
       <Card className="space-y-4">
         <div className="flex items-center justify-between">
           <h2 className="text-sm font-semibold">Your active sessions</h2>
-          <Button size="sm" variant="danger" onClick={() => revokeAll.mutate()}>
+          <Button size="sm" variant="danger" onClick={() => setConfirmRevokeAll(true)}>
             Revoke all & sign out
           </Button>
         </div>
@@ -389,6 +401,38 @@ export default function SettingsPage() {
           )}
         </div>
       </Card>
+
+      <ConfirmDialog
+        open={Boolean(confirmDeleteHook)}
+        onClose={() => setConfirmDeleteHook(null)}
+        onConfirm={() => {
+          if (confirmDeleteHook) deleteHook.mutate(confirmDeleteHook.id);
+        }}
+        pending={deleteHook.isPending}
+        tone="danger"
+        title={
+          confirmDeleteHook
+            ? `Delete webhook “${confirmDeleteHook.name}”?`
+            : 'Delete webhook?'
+        }
+        description={
+          confirmDeleteHook
+            ? `Future approval events will no longer be delivered to ${confirmDeleteHook.url}.`
+            : ''
+        }
+        confirmLabel="Confirm delete"
+      />
+
+      <ConfirmDialog
+        open={confirmRevokeAll}
+        onClose={() => setConfirmRevokeAll(false)}
+        onConfirm={() => revokeAll.mutate()}
+        pending={revokeAll.isPending}
+        tone="danger"
+        title="Revoke all active sessions?"
+        description="This immediately ends every browser session for your account, including this one, and redirects you to sign in again."
+        confirmLabel="Revoke all & sign out"
+      />
     </div>
   );
 }
