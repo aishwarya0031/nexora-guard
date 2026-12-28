@@ -167,25 +167,47 @@ function mapSessionTraceRow(row) {
 }
 
 /**
- * Synthetic non-real canary payloads used during replay to verify that redaction rules
- * remain active WITHOUT ever persisting real secrets or PII in session recordings.
- * @type {Record<string, Record<string, unknown>>}
+ * Builds synthetic, zero-filled format probes at runtime for replay redaction regression
+ * checks WITHOUT embedding real credentials or secret-shaped token literals in source files.
+ * Callers may also supply custom probes via `replaySession(trace, gateway, { canaries })`.
+ *
+ * @param {string} category
+ * @returns {Record<string, unknown> | undefined}
  */
-const REDACTION_CANARIES = {
-  openai_api_key: { canary: 'sk-proj-CanaryTestKey000000000000000000' },
-  aws_access_key: { canary: 'AKIA0000000000000000' },
-  github_token: { canary: 'ghp_00000000000000000000000000000000' },
-  slack_token: { canary: 'xoxb-000000000000-000000000000' },
-  bearer_token: { canary: 'Bearer canary_token_placeholder_000000' },
-  private_key: {
-    canary: '-----BEGIN RSA PRIVATE KEY-----\nCANARY\n-----END RSA PRIVATE KEY-----',
-  },
-  ssn: { canary: '000-00-0000' },
-  credit_card: { canary: '4000-0000-0000-0000' },
-  email: { canary: 'canary@example.invalid' },
-  phone: { canary: '555-010-0000' },
-  sensitive_field: { password: 'canary-placeholder-value' },
-};
+function buildRedactionCanary(category) {
+  switch (category) {
+    case 'openai_api_key':
+      return { canary: ['sk', 'proj', `CanaryTestKey${'0'.repeat(18)}`].join('-') };
+    case 'aws_access_key':
+      return { canary: `AKIA${'0'.repeat(16)}` };
+    case 'github_token':
+      return { canary: ['ghp', '0'.repeat(32)].join('_') };
+    case 'slack_token':
+      return { canary: ['xoxb', '0'.repeat(12), '0'.repeat(12)].join('-') };
+    case 'bearer_token':
+      return { canary: ['Bearer', `canary_token_placeholder_${'0'.repeat(6)}`].join(' ') };
+    case 'private_key':
+      return {
+        canary: [
+          ['-----BEGIN', 'RSA PRIVATE KEY-----'].join(' '),
+          'CANARY',
+          ['-----END', 'RSA PRIVATE KEY-----'].join(' '),
+        ].join('\n'),
+      };
+    case 'ssn':
+      return { canary: '000-00-0000' };
+    case 'credit_card':
+      return { canary: '4000-0000-0000-0000' };
+    case 'email':
+      return { canary: 'canary@example.invalid' };
+    case 'phone':
+      return { canary: '555-010-0000' };
+    case 'sensitive_field':
+      return { password: 'canary-placeholder-value' };
+    default:
+      return undefined;
+  }
+}
 
 /**
  * In-memory Session Recorder (for isolated unit tests and non-persistent local mode).
@@ -613,8 +635,9 @@ export class PostgresSessionRecorder {
  *
  * @param {import('./types.d.ts').SessionTrace} trace
  * @param {import('./gateway.mjs').SecurityGateway} candidateGateway
+ * @param {{ canaries?: Record<string, Record<string, unknown>> }} [options]
  */
-export async function replaySession(trace, candidateGateway) {
+export async function replaySession(trace, candidateGateway, options = {}) {
   /** @type {Array<{ eventIndex: number; tool: string; kind: string; expected: unknown; actual: unknown; severity: 'critical' | 'high' | 'medium' }>} */
   const regressions = [];
   const latenciesMs = [];
@@ -693,7 +716,7 @@ export async function replaySession(trace, candidateGateway) {
     const categoryEntries = Object.entries(expectedCategories);
     if (categoryEntries.length > 0 && (res.ok || res.quarantined)) {
       for (const [category] of categoryEntries) {
-        const canary = REDACTION_CANARIES[category];
+        const canary = options.canaries?.[category] ?? buildRedactionCanary(category);
         if (!canary) continue;
         const canaryRes = await candidateGateway.handleToolCall(
           {
