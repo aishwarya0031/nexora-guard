@@ -1,12 +1,14 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Copy, KeyRound, Plus, Power, ShieldOff } from 'lucide-react';
+import { KeyRound, Plus, Power, ShieldOff } from 'lucide-react';
 import { api, ApiError } from '@/lib/api';
 import type { AgentView } from '@/lib/types';
 import { formatRelative } from '@/lib/utils';
 import { Badge, Button, Card, Input, Skeleton } from '@/components/ui/primitives';
+import { ConfirmDialog } from '@/components/ui/Dialog';
+import { CopyButton } from '@/components/ui/CopyButton';
 import { useToast } from '@/components/Providers';
 import { useAppSession } from '@/components/app/AppContext';
 
@@ -22,17 +24,8 @@ export default function AgentsPage() {
   const [revealedToken, setRevealedToken] = useState<{ agentId: string; token: string; warning: string } | null>(null);
   const [confirmAction, setConfirmAction] = useState<{
     agentId: string;
-    kind: 'disable' | 'revoke';
+    kind: 'disable' | 'revoke' | 'rotate';
   } | null>(null);
-
-  useEffect(() => {
-    if (!confirmAction) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setConfirmAction(null);
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [confirmAction]);
 
   const { data, isLoading, error } = useQuery({
     queryKey: ['agents'],
@@ -69,6 +62,7 @@ export default function AgentsPage() {
         body: JSON.stringify({ status }),
       }),
     onSuccess: () => {
+      setConfirmAction(null);
       queryClient.invalidateQueries({ queryKey: ['agents'] });
       pushToast('Agent status updated', 'allow');
     },
@@ -84,6 +78,7 @@ export default function AgentsPage() {
         { method: 'POST', body: JSON.stringify({}) }
       ),
     onSuccess: (res) => {
+      setConfirmAction(null);
       setRevealedToken({ agentId: res.agent.agentId, token: res.token, warning: res.warning });
       queryClient.invalidateQueries({ queryKey: ['agents'] });
       pushToast(`Rotated credential for ${res.agent.agentId}`, 'review');
@@ -100,6 +95,7 @@ export default function AgentsPage() {
         body: JSON.stringify({}),
       }),
     onSuccess: () => {
+      setConfirmAction(null);
       queryClient.invalidateQueries({ queryKey: ['agents'] });
       pushToast('Credential revoked', 'block');
     },
@@ -109,15 +105,6 @@ export default function AgentsPage() {
   });
 
   const agents = data?.agents ?? [];
-
-  async function copyToken(value: string) {
-    try {
-      await navigator.clipboard.writeText(value);
-      pushToast('Copied credential to clipboard', 'allow');
-    } catch {
-      pushToast('Copy manually from the box', 'review');
-    }
-  }
 
   return (
     <div className="space-y-6">
@@ -145,9 +132,13 @@ export default function AgentsPage() {
             <code className="flex-1 rounded border border-review/40 bg-bg px-3 py-2 font-mono text-xs text-ink break-all">
               {revealedToken.token}
             </code>
-            <Button variant="review" size="sm" onClick={() => copyToken(revealedToken.token)}>
-              <Copy className="h-3.5 w-3.5" /> Copy
-            </Button>
+            <CopyButton
+              value={revealedToken.token}
+              variant="review"
+              size="sm"
+              onCopied={() => pushToast('Copied credential to clipboard', 'allow')}
+              onCopyError={() => pushToast('Copy manually from the box', 'review')}
+            />
           </div>
         </Card>
       )}
@@ -302,7 +293,7 @@ export default function AgentsPage() {
                               <Button
                                 size="sm"
                                 variant="review"
-                                onClick={() => rotateMutation.mutate(a.agentId)}
+                                onClick={() => setConfirmAction({ agentId: a.agentId, kind: 'rotate' })}
                               >
                                 <KeyRound className="h-3.5 w-3.5" /> Rotate
                               </Button>
@@ -327,51 +318,49 @@ export default function AgentsPage() {
         </Card>
       )}
 
-      {confirmAction && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 px-4"
-          onClick={() => setConfirmAction(null)}
-        >
-          <div
-            role="alertdialog"
-            aria-modal="true"
-            aria-labelledby="confirm-agent-title"
-            className="w-full max-w-md rounded-lg border border-block/40 bg-panel p-5 space-y-4 shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <h2 id="confirm-agent-title" className="text-base font-semibold text-ink">
-              {confirmAction.kind === 'revoke'
-                ? `Revoke credential for ${confirmAction.agentId}?`
-                : `Disable agent ${confirmAction.agentId}?`}
-            </h2>
-            <p className="text-sm text-muted">
-              {confirmAction.kind === 'revoke'
-                ? 'This immediately invalidates the active API key. Running agents will receive HTTP 401 until you rotate a new key.'
-                : 'This immediately blocks all tool calls from this agent until an admin re-enables it.'}
-            </p>
-            <div className="flex justify-end gap-2">
-              <Button variant="secondary" size="sm" onClick={() => setConfirmAction(null)}>
-                Cancel
-              </Button>
-              <Button
-                variant="danger"
-                size="sm"
-                onClick={() => {
-                  const target = confirmAction;
-                  setConfirmAction(null);
-                  if (target.kind === 'revoke') {
-                    revokeMutation.mutate(target.agentId);
-                  } else {
-                    statusMutation.mutate({ id: target.agentId, status: 'disabled' });
-                  }
-                }}
-              >
-                {confirmAction.kind === 'revoke' ? 'Confirm revoke' : 'Confirm disable'}
-              </Button>
-            </div>
-          </div>
-        </div>
-      )}
+      <ConfirmDialog
+        open={Boolean(confirmAction)}
+        onClose={() => setConfirmAction(null)}
+        onConfirm={() => {
+          if (!confirmAction) return;
+          if (confirmAction.kind === 'revoke') {
+            revokeMutation.mutate(confirmAction.agentId);
+          } else if (confirmAction.kind === 'rotate') {
+            rotateMutation.mutate(confirmAction.agentId);
+          } else {
+            statusMutation.mutate({ id: confirmAction.agentId, status: 'disabled' });
+          }
+        }}
+        pending={
+          confirmAction?.kind === 'revoke'
+            ? revokeMutation.isPending
+            : confirmAction?.kind === 'rotate'
+              ? rotateMutation.isPending
+              : statusMutation.isPending
+        }
+        tone={confirmAction?.kind === 'rotate' ? 'review' : 'danger'}
+        title={
+          confirmAction?.kind === 'revoke'
+            ? `Revoke credential for ${confirmAction.agentId}?`
+            : confirmAction?.kind === 'rotate'
+              ? `Rotate API key for ${confirmAction.agentId}?`
+              : `Disable agent ${confirmAction?.agentId ?? ''}?`
+        }
+        description={
+          confirmAction?.kind === 'revoke'
+            ? 'This immediately invalidates the active API key. Running agents will receive HTTP 401 until you rotate a new key.'
+            : confirmAction?.kind === 'rotate'
+              ? 'This immediately invalidates the existing API key and generates a new one-time key. Any running client using the old key will fail with HTTP 401.'
+              : 'This immediately blocks all tool calls from this agent until an admin re-enables it.'
+        }
+        confirmLabel={
+          confirmAction?.kind === 'revoke'
+            ? 'Confirm revoke'
+            : confirmAction?.kind === 'rotate'
+              ? 'Confirm rotate'
+              : 'Confirm disable'
+        }
+      />
     </div>
   );
 }

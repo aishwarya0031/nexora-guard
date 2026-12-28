@@ -7,6 +7,7 @@ import { api, ApiError } from '@/lib/api';
 import type { PolicyRuleRecord, PolicySimulationResult, PolicyTemplate } from '@/lib/types';
 import { decisionTone } from '@/lib/utils';
 import { Badge, Button, Card, Input, Skeleton, Textarea } from '@/components/ui/primitives';
+import { ConfirmDialog } from '@/components/ui/Dialog';
 import { useToast } from '@/components/Providers';
 import { useAppSession } from '@/components/app/AppContext';
 import { QueryError } from '@/components/app/QueryError';
@@ -31,6 +32,8 @@ export default function PoliciesPage() {
   const [simTool, setSimTool] = useState('search');
   const [simArgs, setSimArgs] = useState('{"query":"quarterly roadmap"}');
   const [simResult, setSimResult] = useState<PolicySimulationResult | null>(null);
+  const [confirmRevokeRule, setConfirmRevokeRule] = useState<PolicyRuleRecord | null>(null);
+  const [confirmTemplate, setConfirmTemplate] = useState<PolicyTemplate | null>(null);
 
   const {
     data,
@@ -88,6 +91,7 @@ export default function PoliciesPage() {
     mutationFn: (id: string) =>
       api(`/api/policies/rules/${encodeURIComponent(id)}`, { method: 'DELETE' }),
     onSuccess: () => {
+      setConfirmRevokeRule(null);
       queryClient.invalidateQueries({ queryKey: ['policies'] });
       pushToast('Policy rule revoked', 'review');
     },
@@ -149,6 +153,7 @@ export default function PoliciesPage() {
       return { name: tpl.name, applied, skippedFloor };
     },
     onSuccess: ({ name, applied, skippedFloor }) => {
+      setConfirmTemplate(null);
       queryClient.invalidateQueries({ queryKey: ['policies'] });
       pushToast(
         skippedFloor > 0
@@ -245,7 +250,7 @@ export default function PoliciesPage() {
               key={tpl.id}
               type="button"
               disabled={applyFullTemplate.isPending}
-              onClick={() => applyFullTemplate.mutate(tpl)}
+              onClick={() => setConfirmTemplate(tpl)}
               className="rounded-full border border-line bg-panel px-2.5 py-1 text-ink hover:border-allow/50 transition-colors disabled:opacity-50"
             >
               {tpl.name} ({tpl.rules.length} rules)
@@ -368,7 +373,7 @@ export default function PoliciesPage() {
                               <Button
                                 size="sm"
                                 variant="danger"
-                                onClick={() => revokeRule.mutate(r.id)}
+                                onClick={() => setConfirmRevokeRule(r)}
                                 aria-label={`Revoke rule ${r.id}`}
                               >
                                 <Trash2 className="h-3.5 w-3.5" />
@@ -419,6 +424,50 @@ export default function PoliciesPage() {
           </Card>
         </div>
       )}
+
+      <ConfirmDialog
+        open={Boolean(confirmRevokeRule)}
+        onClose={() => setConfirmRevokeRule(null)}
+        onConfirm={() => {
+          if (confirmRevokeRule) revokeRule.mutate(confirmRevokeRule.id);
+        }}
+        pending={revokeRule.isPending}
+        tone="danger"
+        title={
+          confirmRevokeRule
+            ? `Revoke rule ${confirmRevokeRule.server}:${confirmRevokeRule.tool}?`
+            : 'Revoke policy rule?'
+        }
+        description={
+          confirmRevokeRule
+            ? `Scope: ${confirmRevokeRule.agentId || '* (global)'}. Action: ${confirmRevokeRule.action}. Calls matching this rule will fall back to remaining policies or default-deny.`
+            : ''
+        }
+        confirmLabel="Confirm revoke"
+      />
+
+      <ConfirmDialog
+        open={Boolean(confirmTemplate)}
+        onClose={() => setConfirmTemplate(null)}
+        onConfirm={() => {
+          if (confirmTemplate) applyFullTemplate.mutate(confirmTemplate);
+        }}
+        pending={applyFullTemplate.isPending}
+        tone="review"
+        title={
+          confirmTemplate
+            ? `Apply template “${confirmTemplate.name}”?`
+            : 'Apply policy template?'
+        }
+        description={
+          confirmTemplate
+            ? `This adds ${confirmTemplate.rules.length} rule(s) to ${
+                agentId.trim() ? `agent “${agentId.trim()}”` : 'all agents (global)'
+              }. Stricter global deny floors remain enforced.`
+            : ''
+        }
+        confirmLabel="Apply template"
+      />
     </div>
   );
 }
