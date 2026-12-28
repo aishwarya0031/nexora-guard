@@ -14,7 +14,7 @@ import { mcpCallBodySchema } from '../schemas.mjs';
  * @param {object} ctx
  */
 export async function registerMcpRoutes(app, ctx) {
-  const { config, policyEngine, authenticator, gateway, upstreamManager, agentRegistry, tenantStore, eventBroker, metrics } = ctx;
+  const { config, policyEngine, authenticator, gateway, upstreamManager, agentRegistry, tenantStore, eventBroker, usageMeter, metrics } = ctx;
 
   app.get('/api/tools', async (req, reply) => {
     const principal =
@@ -110,9 +110,23 @@ export async function registerMcpRoutes(app, ctx) {
     assertSafeServerId(body.serverId);
     assertSafeIdentifier(body.toolName, 'toolName');
 
+    const callTenantId = agentPrincipal.tenantId || DEFAULT_TENANT_ID;
+    if (usageMeter && config.billingEnforced) {
+      const tenant = tenantStore ? await tenantStore.getTenant(callTenantId) : null;
+      const quota = await usageMeter.checkQuota(callTenantId, tenant?.plan || 'free');
+      if (!quota.allowed) {
+        return reply.code(429).send({
+          ok: false,
+          decision: 'quota_exceeded',
+          error: `Monthly tool-call limit reached for plan '${quota.plan}' (${quota.toolCalls}/${quota.limit}).`,
+          usage: quota,
+        });
+      }
+    }
+
     const startHr = performance.now();
     const result = await gateway.handleToolCall({
-      tenantId: agentPrincipal.tenantId || DEFAULT_TENANT_ID,
+      tenantId: callTenantId,
       sessionId: body.sessionId,
       agentId: agentPrincipal.id,
       serverId: body.serverId,
@@ -130,6 +144,11 @@ export async function registerMcpRoutes(app, ctx) {
     metrics?.toolCallsTotal.inc({ decision: result.decision });
     metrics?.gatewayLatencySeconds.observe(elapsedSec);
     if (result.decision === 'rate_limited') metrics?.rateLimitedTotal.inc();
+    if (usageMeter) {
+      Promise.resolve(
+        usageMeter.recordCall(callTenantId, { blocked: !result.ok && result.decision !== 'pending_approval' })
+      ).catch(() => {});
+    }
     if (eventBroker) {
       Promise.resolve(
         eventBroker.publish(agentPrincipal.tenantId || DEFAULT_TENANT_ID, {

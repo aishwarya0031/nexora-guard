@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import Fastify from 'fastify';
 import cors from '@fastify/cors';
+import rateLimit from '@fastify/rate-limit';
 import { ZodError } from 'zod';
 import { ApprovalError } from '../approvals.mjs';
 import { McpUpstreamError } from '../mcp-client.mjs';
@@ -27,6 +28,8 @@ import { registerMcpRoutes } from './routes/mcp.mjs';
 import { registerRemoteMcpRoutes } from './routes/mcp-remote.mjs';
 import { registerPhase2Routes } from './routes/phase2.mjs';
 import { registerEventRoutes } from './routes/events.mjs';
+import { InMemoryUsageMeter, StripeBillingClient } from '../billing.mjs';
+import { registerBillingRoutes } from './routes/billing.mjs';
 import { registerAdminRoutes } from './routes/admin.mjs';
 
 /**
@@ -67,8 +70,16 @@ export function createFastifyApp(deps) {
     captchaVerifier = null,
     emailSender = createEmailSender({ driver: 'console' }),
     eventBroker = new EventStreamBroker(),
+    usageMeter = new InMemoryUsageMeter({ free: config.planLimitFree, team: config.planLimitTeam }),
+    stripeClient = new StripeBillingClient({
+      enabled: Boolean(config.stripeEnabled),
+      secretKey: config.stripeSecretKey,
+      webhookSecret: config.stripeWebhookSecret,
+      prices: { team: config.stripePriceTeam, enterprise: config.stripePriceEnterprise },
+    }),
     policySync = null,
     pgPool = null,
+    redisClient = null,
     rateLimiter = gateway?.rateLimiter,
     backends = {
       auditStore: 'in_memory',
@@ -112,8 +123,11 @@ export function createFastifyApp(deps) {
   });
 
   app.removeContentTypeParser('application/json');
-  app.addContentTypeParser('application/json', { parseAs: 'string' }, (_req, body, done) => {
+  app.addContentTypeParser('application/json', { parseAs: 'string' }, (req, body, done) => {
     const text = typeof body === 'string' ? body.trim() : '';
+    if (String(req.raw.url || '').startsWith('/webhooks/stripe')) {
+      /** @type {any} */ (req).rawBody = typeof body === 'string' ? body : '';
+    }
     if (!text) return done(null, {});
     try {
       done(null, JSON.parse(text));
@@ -158,6 +172,20 @@ export function createFastifyApp(deps) {
     credentials: true,
   });
 
+  // Opt-in per-route rate limiting (global: false) backed by Redis when configured
+  // so limits apply consistently across horizontally scaled gateway replicas.
+  const httpRateLimitRedis = redisClient || (rateLimiter && 'redis' in rateLimiter ? rateLimiter.redis : null);
+  app.register(rateLimit, {
+    global: false,
+    skipOnError: false,
+    ...(httpRateLimitRedis ? { redis: httpRateLimitRedis, nameSpace: 'nexora:rl:http:' } : {}),
+    errorResponseBuilder: (_req, context) => ({
+      statusCode: 429,
+      error: 'Too Many Requests',
+      message: `Rate limit exceeded; retry in ${context.after}.`,
+    }),
+  });
+
   app.setErrorHandler((err, _req, reply) => {
     const anyErr = /** @type {any} */ (err);
     if (
@@ -174,6 +202,12 @@ export function createFastifyApp(deps) {
     }
     if (err instanceof ZodError) {
       return reply.code(400).send({ error: 'Invalid request payload' });
+    }
+    if (anyErr?.statusCode === 429) {
+      return reply.code(429).send({
+        error: anyErr.error || 'Too Many Requests',
+        message: anyErr.message || 'Rate limit exceeded',
+      });
     }
     if (anyErr?.statusCode === 413) {
       return reply.code(413).send({ error: 'Request body exceeds 1MB limit' });
@@ -213,6 +247,8 @@ export function createFastifyApp(deps) {
     captchaVerifier,
     emailSender,
     eventBroker,
+    usageMeter,
+    stripeClient,
     policySync,
     rateLimiter,
     backends,
@@ -225,6 +261,7 @@ export function createFastifyApp(deps) {
     await registerTenantRoutes(instance, ctx);
     await registerPhase2Routes(instance, ctx);
     await registerEventRoutes(instance, ctx);
+    await registerBillingRoutes(instance, ctx);
     await registerMcpRoutes(instance, ctx);
     await registerRemoteMcpRoutes(instance, ctx);
     instance.register(async (adminScope) => {

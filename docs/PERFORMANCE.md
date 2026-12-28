@@ -50,5 +50,5 @@ In-memory stores, mock upstream, Node `v20.17.0` (CPU/policy/redaction/hashing o
 ## Not Yet Verified
 
 - Cloud deployment latency (RDS PostgreSQL + ElastiCache Redis + ALB across AZs).
-- Sustained multi-replica load tests (2+ gateway containers behind a reverse proxy).
+- Sustained multi-replica load tests (2+ gateway containers behind Caddy/ALB). A ready-to-run k6 script is provided at [scripts/loadtest-k6.js](../scripts/loadtest-k6.js), but `k6` is **not** installed locally so no k6 numbers are claimed or fabricated.
 - Very large audit chains (1M+ rows) streaming verification time.

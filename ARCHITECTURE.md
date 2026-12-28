@@ -2,7 +2,23 @@
 
 NEXORA GUARD sits between AI agents and real company tools/data over HTTP and the Model Context Protocol (MCP). Every tool call must authenticate to a verified agent principal and pass through one deterministic pipeline before reaching any upstream system; every tool response is scanned and redacted before returning to the model.
 
-> **Status disclaimer (Phase 3 Web — `phase3/web`):** **Implemented and verified:** multi-tenancy (`FORCE RLS`, `withTenant()`), cookie+CSRF auth, account flows (`007_account_flows.js`), dummy-`scrypt2` login enumeration defense, global per-account ceiling (`LOGIN_ACCOUNT_CEILING`), atomic Redis Lua throttle (`50` parallel = exact `50`), tenant-scoped SSE (`GET /v1/events`), OpenAPI 3.1 (`GET /openapi.json`), Fastify HTTP, `ngk_live_*` HMAC keys, O(1) `session_events`, remote `/mcp`, `AES-256-GCM` secrets, SSRF guard, tool pinning, continuous webhook worker, Ed25519 checkpoints, least-privilege `nexora_app`, brand SVG kit (`brand/`), and `apps/web` (Next.js `15.5.31`, self-hosted `@fontsource` fonts, cookie auth + `X-CSRF-Token`, `/gw/:path*` rewrite proxy, server-side `getServerSession()` gate, `0` prod audit vulns). **Implemented, not verified:** Playwright Chromium e2e/axe suite (`apps/web/e2e/`), live authenticated `/app/*` browser click-through, `apps/web/Dockerfile` build, live `resend`/`smtp` email delivery, live CAPTCHA provider hook, SSE load testing. **Missing:** PNG/ICO raster brand exports, legacy `apps/dashboard` retirement (pending e2e parity), billing & prod-like Compose/Terraform hardening (Task C / Phase 4), OIDC/SSO/MFA, cloud TLS deployment, third-party pentesting. Default regex scanner recall on unseen BIPIA is `0/75`; deterministic controls are primary.
+> **Status disclaimer (Phase 4 — `phase4/launch`):** **Implemented and verified:** multi-tenancy (`FORCE RLS`, `withTenant()`), cookie+`ng_csrf` auth, tenant-scoped `GET /api/metrics`, account flows (`007`), `list_tenants_for_user` (`008`), monthly usage metering (`009_billing_and_usage.js`, `billing.mjs`), dummy-`scrypt2` login enumeration defense, atomic Redis Lua throttle, tenant-scoped SSE (`GET /v1/events`), OpenAPI 3.1, Fastify HTTP, `ngk_live_*` HMAC keys, O(1) `session_events`, remote `/mcp`, `AES-256-GCM` secrets, SSRF guard, tool pinning, dedicated `src/worker.mjs`, Ed25519 checkpoints, least-privilege `nexora_app`, `brand/` SVG kit, and `apps/web` (Next.js `15.5.31`, axe `0` violations across `22/22` routes in Phase 3.5). **Implemented, not verified:** live Stripe billing (`STRIPE_ENABLED=false`), `prod-like` Caddy TLS multi-replica runtime boot, AWS Terraform apply (RDS Proxy, S3 Object Lock, autoscaling, CloudWatch alarms), k6 load test (`k6` not installed locally), live `resend`/`smtp`, live CAPTCHA hook, CodeQL/Trivy CI runs. **Missing:** PNG/ICO raster exports, legacy `apps/dashboard` retirement, OIDC/SSO/MFA, third-party pentesting. Default regex scanner recall on unseen BIPIA is `0/75`; deterministic controls are primary.
+
+## Production-Like Topology (`docker compose --profile prod-like`)
+
+```mermaid
+flowchart LR
+  Client["Browser / AI Agent"] -->|"HTTPS + HSTS"| Caddy["Caddy Reverse Proxy"]
+  Caddy -->|"/api/* /v1/* /mcp* /webhooks/*"| G1["gateway-a (stateless)"]
+  Caddy --> G2["gateway-b (stateless)"]
+  Caddy -->|"UI routes"| Web["Next.js web:3000"]
+  G1 --> PG[("PostgreSQL 16 (FORCE RLS, nexora_app)")]
+  G2 --> PG
+  G1 --> Redis[("Redis 7 (rate limit, usage, pub/sub)")]
+  G2 --> Redis
+  Worker["worker (webhooks + Ed25519 checkpoints)"] --> PG
+  Worker --> Redis
+```
 
 ## High-Level System Architecture
 

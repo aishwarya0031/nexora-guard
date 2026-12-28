@@ -4,13 +4,22 @@ output "ecs_cluster_name" {
 
 output "postgres_endpoint" {
   value       = aws_db_instance.postgres.endpoint
-  description = "Run 001_init.sql, 002_app_role.sh, and 003_agents_and_policies.sql from a bastion/migration job using the master secret."
+  description = "Run numbered migrations (infra/migrations/001..009) and 002_app_role.sh from a private migration task using the master secret."
 }
 
 output "redis_primary_endpoint" {
   value = aws_elasticache_replication_group.redis.primary_endpoint_address
 }
 
+output "audit_checkpoints_bucket" {
+  value       = aws_s3_bucket.audit_checkpoints.bucket
+  description = "S3 Object Lock bucket for immutable copies of Ed25519-signed audit checkpoints."
+}
+
 output "cloudwatch_log_group" {
   value = aws_cloudwatch_log_group.gateway.name
+}
+
+output "worker_cloudwatch_log_group" {
+  value = aws_cloudwatch_log_group.worker.name
 }

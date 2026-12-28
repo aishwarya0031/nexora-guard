@@ -129,7 +129,7 @@ jobs:
           TEST_ADMIN_DATABASE_URL: postgres://nexora:ci_disposable_owner_password@127.0.0.1:5432/nexora
           TEST_REDIS_URL: redis://127.0.0.1:6379
           API_KEY_PEPPER: ci-disposable-pepper-value-32chars
-        run: node --test tests/integration/live-infra.test.mjs tests/integration/phase1-rls-live.test.mjs tests/integration/phase2-live.test.mjs tests/integration/phase2-reliability-live.test.mjs tests/integration/phase25-live.test.mjs tests/integration/phase25c-live.test.mjs
+        run: node --test tests/integration/live-infra.test.mjs tests/integration/phase1-rls-live.test.mjs tests/integration/phase2-live.test.mjs tests/integration/phase2-reliability-live.test.mjs tests/integration/phase25-live.test.mjs tests/integration/phase25c-live.test.mjs tests/integration/phase4-billing-live.test.mjs
 
   web:
     name: Next.js Web Typecheck, Lint & Build
@@ -200,4 +200,30 @@ jobs:
         env:
           POSTGRES_PASSWORD: ci_placeholder_owner_pw
           POSTGRES_APP_PASSWORD: ci_placeholder_app_pw
-        run: docker compose config --quiet
+        run: |
+          docker compose config --quiet
+          docker compose --profile dev config --quiet
+          docker compose --profile prod-like config --quiet
+
+      - name: Trivy container vulnerability scan (high/critical)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: nexora-guard-gateway:ci
+          format: table
+          exit-code: "1"
+          ignore-unfixed: true
+          severity: CRITICAL,HIGH
+
+      - name: Generate CycloneDX SBOM for gateway image
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: nexora-guard-gateway:ci
+          format: cyclonedx
+          output: nexora-gateway-sbom.cdx.json
+
+      - name: Upload SBOM artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: gateway-sbom-cyclonedx
+          path: nexora-gateway-sbom.cdx.json
+          retention-days: 30

@@ -2,7 +2,21 @@
 
 All notable changes to **NEXORA GUARD** are documented in this file.
 
-## [Unreleased] — Phase 3 Web (`phase3/web`)
+## [Unreleased] — Phase 4 Launch (`phase4/launch`)
+
+### Added
+- **Usage Metering & Env-Flagged Stripe Billing (`009_billing_and_usage.js`, `billing.mjs`, `routes/billing.mjs`):** Monthly Redis + Postgres (`FORCE RLS`) tool-call metering (`nexora:usage:<tenantId>:<YYYY-MM>`), optional `BILLING_ENFORCED=true` quota enforcement (`429 quota_exceeded`), Checkout/Portal/webhook routes behind `STRIPE_ENABLED=false`, pure HMAC-SHA256 `Stripe-Signature` verification over raw request body with replay tolerance, and `stripe_webhook_events` idempotency. Zero card data stored. **Not verified in live Stripe mode.**
+- **Multi-Stage Non-Root Gateway, Dedicated Worker & Compose Profiles:** Converted `apps/gateway/Dockerfile` to multi-stage (`USER node`, `/readyz` healthcheck); added `apps/gateway/src/worker.mjs` (health endpoint on `127.0.0.1:8081/healthz`); added `infra/caddy/Caddyfile` (TLS + HSTS + round-robin `gateway-a`/`gateway-b`); added `dev` (`mailpit`) and `prod-like` (`caddy`, `gateway-a`, `gateway-b`, `worker`) profiles to `docker-compose.yml`.
+- **Cloud Terraform Hardening (`infra/cloud/terraform/`):** Added worker log group, optional AWS RDS Proxy (`enable_rds_proxy`), S3 Object Lock audit checkpoint bucket (`GOVERNANCE`/`COMPLIANCE` + KMS + public-access block), Secrets Manager placeholders (`api-key-pepper`, `credentials-encryption-key`, `audit-signing-private-key`, `stripe-webhook-secret`), optional ECS autoscaling target, and CloudWatch alarms (5xx rate, p95 latency, DB connection saturation). Template only — **not provisioned**.
+- **Security CI & Launch Docs:** Added `.github/workflows/codeql.yml`, Trivy container scan + CycloneDX SBOM artifact + profile Compose validation in `.github/workflows/ci.yml`, `SECURITY.md`, `docs/THREAT_MODEL.md`, `docs/SELF_HOSTING.md`, `docs/MCP_INTEGRATION.md`, `docs/SDK_GUIDE.md`, and `scripts/loadtest-k6.js` (`k6` not installed locally — no fabricated metrics).
+
+## [Phase 3.5 Validation & Hardening] — Merged in PR #10 (`fa07f6b`)
+
+### Fixed
+- **Multi-Tenant Isolation:** Fixed `server.mjs` audit wrapper preserving `{ tenantId }`, tenant-scoped `GET /api/metrics?since=...`, default-deny for non-default tenants + RLS `listEnabledEngineRules()`, and migration `008_list_tenants_for_user.js`.
+- **Console Security & UX:** Cross-tab `ng_csrf` cookie verified against DB SHA-256 hash, tenant-switch session race fix, neutral admin audit badges, full policy template preservation, confirmation dialogs for agent disable/revoke, and Settings webhook delivery field mapping + polling refresh. Axe `0` violations across `22/22` routes.
+
+## [Phase 3 Web] — Merged in PR #9 (`6194c41`)
 
 ### Added
 - **Brand SVG Kit (`brand/`, `apps/web/public/`):** Logo mark, dark/light lockups, mono mark, favicon, OG image (`1200×630`), and `brand/README.md`.

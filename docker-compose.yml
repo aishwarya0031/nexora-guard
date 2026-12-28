@@ -1,3 +1,73 @@
+x-gateway-env: &gateway-env
+  NODE_ENV: ${NODE_ENV:-production}
+  PORT: "8080"
+  HOST: "0.0.0.0"
+  DATABASE_URL: postgres://${POSTGRES_APP_USER:-nexora_app}:${POSTGRES_APP_PASSWORD:?Set POSTGRES_APP_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-nexora}
+  PG_POOL_MAX: ${PG_POOL_MAX:-20}
+  PG_IDLE_TIMEOUT_MS: ${PG_IDLE_TIMEOUT_MS:-30000}
+  PG_CONNECT_TIMEOUT_MS: ${PG_CONNECT_TIMEOUT_MS:-5000}
+  PG_STATEMENT_TIMEOUT_MS: ${PG_STATEMENT_TIMEOUT_MS:-15000}
+  PG_SSL: ${PG_SSL:-disable}
+  REDIS_URL: redis://redis:6379
+  API_KEY_PEPPER: ${API_KEY_PEPPER:-}
+  CREDENTIALS_ENCRYPTION_KEY: ${CREDENTIALS_ENCRYPTION_KEY:-}
+  SSRF_ALLOWLIST_HOSTS: ${SSRF_ALLOWLIST_HOSTS:-}
+  METRICS_TOKEN: ${METRICS_TOKEN:-}
+  WEBHOOK_WORKER_ENABLED: ${WEBHOOK_WORKER_ENABLED:-true}
+  WEBHOOK_WORKER_INTERVAL_MS: ${WEBHOOK_WORKER_INTERVAL_MS:-5000}
+  WEBHOOK_TIMEOUT_MS: ${WEBHOOK_TIMEOUT_MS:-5000}
+  WEBHOOK_DASHBOARD_URL: ${WEBHOOK_DASHBOARD_URL:-http://localhost:5173}
+  AUDIT_SIGNING_KEY_ID: ${AUDIT_SIGNING_KEY_ID:-k1}
+  AUDIT_SIGNING_PRIVATE_KEY_PEM: ${AUDIT_SIGNING_PRIVATE_KEY_PEM:-}
+  AUDIT_VERIFY_PUBLIC_KEYS_JSON: ${AUDIT_VERIFY_PUBLIC_KEYS_JSON:-{}}
+  AUDIT_CHECKPOINT_INTERVAL_MS: ${AUDIT_CHECKPOINT_INTERVAL_MS:-300000}
+  GATEWAY_ADMIN_TOKENS: ${GATEWAY_ADMIN_TOKENS:-}
+  GATEWAY_ADMIN_TOKEN_HASHES: ${GATEWAY_ADMIN_TOKEN_HASHES:-}
+  GATEWAY_AGENT_TOKENS: ${GATEWAY_AGENT_TOKENS:-}
+  GATEWAY_AGENT_TOKEN_HASHES: ${GATEWAY_AGENT_TOKEN_HASHES:-}
+  APPROVAL_TTL_MS: ${APPROVAL_TTL_MS:-300000}
+  ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost:3000,http://localhost:5173,http://127.0.0.1:5173}
+  ALLOW_SELF_SIGNUP: ${ALLOW_SELF_SIGNUP:-false}
+  APP_BASE_URL: ${APP_BASE_URL:-http://localhost:3000}
+  EMAIL_DRIVER: ${EMAIL_DRIVER:-console}
+  EMAIL_FROM: ${EMAIL_FROM:-NEXORA GUARD <no-reply@nexora-guard.local>}
+  RESEND_API_KEY: ${RESEND_API_KEY:-}
+  MAX_SSE_CONNECTIONS_PER_TENANT: ${MAX_SSE_CONNECTIONS_PER_TENANT:-10}
+  TRUST_PROXY: ${TRUST_PROXY:-false}
+  LOGIN_ACCOUNT_CEILING: ${LOGIN_ACCOUNT_CEILING:-20}
+  CLASSIFIER_URL: ${CLASSIFIER_URL:-}
+  CLASSIFIER_TIMEOUT_MS: ${CLASSIFIER_TIMEOUT_MS:-2000}
+  CLASSIFIER_FAIL_MODE: ${CLASSIFIER_FAIL_MODE:-closed}
+  CLASSIFIER_API_KEY: ${CLASSIFIER_API_KEY:-}
+  BILLING_ENFORCED: ${BILLING_ENFORCED:-false}
+  PLAN_LIMIT_FREE: ${PLAN_LIMIT_FREE:-10000}
+  PLAN_LIMIT_TEAM: ${PLAN_LIMIT_TEAM:-250000}
+  STRIPE_ENABLED: ${STRIPE_ENABLED:-false}
+  STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
+  STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-}
+  STRIPE_PRICE_TEAM: ${STRIPE_PRICE_TEAM:-}
+  STRIPE_PRICE_ENTERPRISE: ${STRIPE_PRICE_ENTERPRISE:-}
+  UPSTREAM_MODE: ${UPSTREAM_MODE:-mock}
+  MCP_REQUEST_TIMEOUT_MS: ${MCP_REQUEST_TIMEOUT_MS:-10000}
+  MCP_MAX_RESPONSE_BYTES: ${MCP_MAX_RESPONSE_BYTES:-262144}
+  MCP_MAX_TOOLS_PER_SERVER: ${MCP_MAX_TOOLS_PER_SERVER:-200}
+  # Inside the gateway container (WORKDIR /app), use src/demo-mcp-server.mjs
+  # rather than apps/gateway/src/demo-mcp-server.mjs (local repo root path).
+  MCP_UPSTREAM_SERVERS: ${MCP_UPSTREAM_SERVERS:-[]}
+
+x-gateway-healthcheck: &gateway-healthcheck
+  test:
+    [
+      "CMD",
+      "node",
+      "-e",
+      "fetch('http://127.0.0.1:8080/readyz').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))",
+    ]
+  interval: 5s
+  timeout: 5s
+  retries: 10
+  start_period: 10s
+
 services:
   postgres:
     image: postgres:16-alpine
@@ -58,54 +128,7 @@ services:
   gateway:
     build:
       context: ./apps/gateway
-    environment:
-      NODE_ENV: ${NODE_ENV:-production}
-      PORT: "8080"
-      HOST: "0.0.0.0"
-      DATABASE_URL: postgres://${POSTGRES_APP_USER:-nexora_app}:${POSTGRES_APP_PASSWORD:?Set POSTGRES_APP_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-nexora}
-      PG_POOL_MAX: ${PG_POOL_MAX:-20}
-      PG_IDLE_TIMEOUT_MS: ${PG_IDLE_TIMEOUT_MS:-30000}
-      PG_CONNECT_TIMEOUT_MS: ${PG_CONNECT_TIMEOUT_MS:-5000}
-      PG_STATEMENT_TIMEOUT_MS: ${PG_STATEMENT_TIMEOUT_MS:-15000}
-      PG_SSL: ${PG_SSL:-disable}
-      REDIS_URL: redis://redis:6379
-      API_KEY_PEPPER: ${API_KEY_PEPPER:-}
-      CREDENTIALS_ENCRYPTION_KEY: ${CREDENTIALS_ENCRYPTION_KEY:-}
-      SSRF_ALLOWLIST_HOSTS: ${SSRF_ALLOWLIST_HOSTS:-}
-      METRICS_TOKEN: ${METRICS_TOKEN:-}
-      WEBHOOK_WORKER_ENABLED: ${WEBHOOK_WORKER_ENABLED:-true}
-      WEBHOOK_WORKER_INTERVAL_MS: ${WEBHOOK_WORKER_INTERVAL_MS:-5000}
-      WEBHOOK_TIMEOUT_MS: ${WEBHOOK_TIMEOUT_MS:-5000}
-      WEBHOOK_DASHBOARD_URL: ${WEBHOOK_DASHBOARD_URL:-http://localhost:5173}
-      AUDIT_SIGNING_KEY_ID: ${AUDIT_SIGNING_KEY_ID:-k1}
-      AUDIT_SIGNING_PRIVATE_KEY_PEM: ${AUDIT_SIGNING_PRIVATE_KEY_PEM:-}
-      AUDIT_VERIFY_PUBLIC_KEYS_JSON: ${AUDIT_VERIFY_PUBLIC_KEYS_JSON:-{}}
-      AUDIT_CHECKPOINT_INTERVAL_MS: ${AUDIT_CHECKPOINT_INTERVAL_MS:-300000}
-      GATEWAY_ADMIN_TOKENS: ${GATEWAY_ADMIN_TOKENS:-}
-      GATEWAY_ADMIN_TOKEN_HASHES: ${GATEWAY_ADMIN_TOKEN_HASHES:-}
-      GATEWAY_AGENT_TOKENS: ${GATEWAY_AGENT_TOKENS:-}
-      GATEWAY_AGENT_TOKEN_HASHES: ${GATEWAY_AGENT_TOKEN_HASHES:-}
-      APPROVAL_TTL_MS: ${APPROVAL_TTL_MS:-300000}
-      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost:3000,http://localhost:5173,http://127.0.0.1:5173}
-      ALLOW_SELF_SIGNUP: ${ALLOW_SELF_SIGNUP:-false}
-      APP_BASE_URL: ${APP_BASE_URL:-http://localhost:3000}
-      EMAIL_DRIVER: ${EMAIL_DRIVER:-console}
-      EMAIL_FROM: ${EMAIL_FROM:-NEXORA GUARD <no-reply@nexora-guard.local>}
-      RESEND_API_KEY: ${RESEND_API_KEY:-}
-      MAX_SSE_CONNECTIONS_PER_TENANT: ${MAX_SSE_CONNECTIONS_PER_TENANT:-10}
-      TRUST_PROXY: ${TRUST_PROXY:-false}
-      LOGIN_ACCOUNT_CEILING: ${LOGIN_ACCOUNT_CEILING:-20}
-      CLASSIFIER_URL: ${CLASSIFIER_URL:-}
-      CLASSIFIER_TIMEOUT_MS: ${CLASSIFIER_TIMEOUT_MS:-2000}
-      CLASSIFIER_FAIL_MODE: ${CLASSIFIER_FAIL_MODE:-closed}
-      CLASSIFIER_API_KEY: ${CLASSIFIER_API_KEY:-}
-      UPSTREAM_MODE: ${UPSTREAM_MODE:-mock}
-      MCP_REQUEST_TIMEOUT_MS: ${MCP_REQUEST_TIMEOUT_MS:-10000}
-      MCP_MAX_RESPONSE_BYTES: ${MCP_MAX_RESPONSE_BYTES:-262144}
-      MCP_MAX_TOOLS_PER_SERVER: ${MCP_MAX_TOOLS_PER_SERVER:-200}
-      # Inside the gateway container (WORKDIR /app), use src/demo-mcp-server.mjs
-      # rather than apps/gateway/src/demo-mcp-server.mjs (local repo root path).
-      MCP_UPSTREAM_SERVERS: ${MCP_UPSTREAM_SERVERS:-[]}
+    environment: *gateway-env
     ports:
       - "8080:8080"
     depends_on:
@@ -115,18 +138,7 @@ services:
         condition: service_completed_successfully
       redis:
         condition: service_healthy
-    healthcheck:
-      test:
-        [
-          "CMD",
-          "node",
-          "-e",
-          "fetch('http://127.0.0.1:8080/readyz').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))",
-        ]
-      interval: 5s
-      timeout: 5s
-      retries: 10
-      start_period: 10s
+    healthcheck: *gateway-healthcheck
 
   web:
     build:
@@ -153,5 +165,104 @@ services:
       gateway:
         condition: service_healthy
 
+  # --- Profile: dev (local mail sink for email verification / reset / invites) ---
+  mailpit:
+    profiles: ["dev"]
+    image: axllent/mailpit:v1.22
+    ports:
+      - "127.0.0.1:8025:8025"
+      - "127.0.0.1:1025:1025"
+
+  # --- Profile: prod-like (TLS Caddy proxy + 2 stateless gateway replicas + dedicated worker) ---
+  worker:
+    profiles: ["prod-like"]
+    build:
+      context: ./apps/gateway
+    command: ["node", "src/worker.mjs"]
+    environment:
+      <<: *gateway-env
+      WORKER_HEALTH_PORT: "8081"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:8081/healthz').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
+    restart: unless-stopped
+
+  gateway-a:
+    profiles: ["prod-like"]
+    build:
+      context: ./apps/gateway
+    environment:
+      <<: *gateway-env
+      TRUST_PROXY: "true"
+      WEBHOOK_WORKER_ENABLED: "false"
+      AUDIT_CHECKPOINT_WORKER_ENABLED: "false"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    healthcheck: *gateway-healthcheck
+    restart: unless-stopped
+
+  gateway-b:
+    profiles: ["prod-like"]
+    build:
+      context: ./apps/gateway
+    environment:
+      <<: *gateway-env
+      TRUST_PROXY: "true"
+      WEBHOOK_WORKER_ENABLED: "false"
+      AUDIT_CHECKPOINT_WORKER_ENABLED: "false"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    healthcheck: *gateway-healthcheck
+    restart: unless-stopped
+
+  caddy:
+    profiles: ["prod-like"]
+    image: caddy:2-alpine
+    environment:
+      NEXORA_DOMAIN: ${NEXORA_DOMAIN:-localhost}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./infra/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      gateway-a:
+        condition: service_healthy
+      gateway-b:
+        condition: service_healthy
+      web:
+        condition: service_started
+    restart: unless-stopped
+
 volumes:
   pgdata:
+  caddy_data:
+  caddy_config:

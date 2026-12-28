@@ -192,6 +192,18 @@ BEGIN
     REVOKE ALL ON TABLE audit_checkpoints FROM PUBLIC, "${APP_USER}";
     GRANT SELECT, INSERT ON TABLE audit_checkpoints TO "${APP_USER}";
   END IF;
+  IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'tenant_usage_monthly') THEN
+    REVOKE ALL ON TABLE tenant_usage_monthly FROM PUBLIC, "${APP_USER}";
+    GRANT SELECT, INSERT, UPDATE ON TABLE tenant_usage_monthly TO "${APP_USER}";
+  END IF;
+  IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'tenant_billing') THEN
+    REVOKE ALL ON TABLE tenant_billing FROM PUBLIC, "${APP_USER}";
+    GRANT SELECT, INSERT, UPDATE ON TABLE tenant_billing TO "${APP_USER}";
+  END IF;
+  IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'stripe_webhook_events') THEN
+    REVOKE ALL ON TABLE stripe_webhook_events FROM PUBLIC, "${APP_USER}";
+    GRANT SELECT, INSERT ON TABLE stripe_webhook_events TO "${APP_USER}";
+  END IF;
   IF EXISTS (SELECT 1 FROM pg_proc WHERE proname = 'lookup_agent_by_key_prefix') THEN
     REVOKE ALL ON FUNCTION lookup_agent_by_key_prefix(TEXT) FROM PUBLIC;
     GRANT EXECUTE ON FUNCTION lookup_agent_by_key_prefix(TEXT) TO "${APP_USER}";

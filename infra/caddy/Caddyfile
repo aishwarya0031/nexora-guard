@@ -1,0 +1,31 @@
+# NEXORA GUARD reverse proxy (TLS + HSTS + multi-replica gateway load balancing).
+# For production, set NEXORA_DOMAIN=guard.yourdomain.com (Caddy provisions Let's Encrypt automatically).
+# For local prod-like validation, NEXORA_DOMAIN=localhost uses Caddy's local internal CA.
+{$NEXORA_DOMAIN:localhost} {
+	encode gzip zstd
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+
+	@gateway path /api/* /v1/* /mcp* /webhooks/* /healthz /readyz /openapi.json /metrics
+	handle @gateway {
+		reverse_proxy gateway-a:8080 gateway-b:8080 {
+			health_uri /readyz
+			health_interval 10s
+			health_timeout 3s
+			lb_policy round_robin
+			header_up X-Forwarded-Proto {scheme}
+		}
+	}
+
+	handle {
+		reverse_proxy web:3000 {
+			header_up X-Forwarded-Proto {scheme}
+		}
+	}
+}
