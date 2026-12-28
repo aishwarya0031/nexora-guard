@@ -9,6 +9,7 @@ import { cn, decisionTone, formatRelative, timeRangeToSince } from '@/lib/utils'
 import { Badge, Button, Card, Input, Skeleton } from '@/components/ui/primitives';
 import { useToast } from '@/components/Providers';
 import { useAppSession } from '@/components/app/AppContext';
+import { QueryError } from '@/components/app/QueryError';
 
 export default function SessionsPage() {
   const { pushToast } = useToast();
@@ -29,7 +30,14 @@ export default function SessionsPage() {
     setOffset(0);
   }, [activeTenantId]);
 
-  const { data: listData, isLoading } = useQuery({
+  const {
+    data: listData,
+    isLoading,
+    isError: listIsError,
+    error: listError,
+    refetch: refetchList,
+    isFetching: listFetching,
+  } = useQuery({
     queryKey: ['sessions', activeTenantId, query, offset, timeRange],
     queryFn: () => {
       const qs = new URLSearchParams({ limit: String(limit), offset: String(offset) });
@@ -48,7 +56,14 @@ export default function SessionsPage() {
     return sessions[0]?.sessionId ?? null;
   }, [selectedId, sessions]);
 
-  const { data: detailData, isLoading: detailLoading } = useQuery({
+  const {
+    data: detailData,
+    isLoading: detailLoading,
+    isError: detailIsError,
+    error: detailError,
+    refetch: refetchDetail,
+    isFetching: detailFetching,
+  } = useQuery({
     queryKey: ['session-detail', activeTenantId, activeSessionId],
     enabled: Boolean(activeTenantId && activeSessionId),
     queryFn: () =>
@@ -103,6 +118,13 @@ export default function SessionsPage() {
 
       {isLoading ? (
         <Skeleton className="h-80 w-full" />
+      ) : listIsError ? (
+        <QueryError
+          title="Failed to load session traces"
+          error={listError}
+          onRetry={() => refetchList()}
+          isRetrying={listFetching}
+        />
       ) : sessions.length === 0 ? (
         <Card className="p-10 text-center text-sm text-muted">No session traces match your filter.</Card>
       ) : (
@@ -154,6 +176,13 @@ export default function SessionsPage() {
           <Card className="lg:col-span-2 space-y-4">
             {detailLoading ? (
               <Skeleton className="h-64 w-full" />
+            ) : detailIsError ? (
+              <QueryError
+                title="Failed to load session details"
+                error={detailError}
+                onRetry={() => refetchDetail()}
+                isRetrying={detailFetching}
+              />
             ) : !detailData ? (
               <p className="text-sm text-muted">Select a session to inspect events.</p>
             ) : (

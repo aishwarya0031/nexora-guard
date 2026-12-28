@@ -1,12 +1,20 @@
 :root {
   --bg: #070B10;
+  --bg-rgb: 7 11 16;
   --panel: #0B1118;
+  --panel-rgb: 11 17 24;
   --border: #2B3A4A;
+  --border-rgb: 43 58 74;
   --text: #EAF2F8;
+  --text-rgb: 234 242 248;
   --muted: #8FA3B5;
+  --muted-rgb: 143 163 181;
   --allow: #2DE2B1;
+  --allow-rgb: 45 226 177;
   --review: #F5B544;
+  --review-rgb: 245 181 68;
   --block: #FF5C6C;
+  --block-rgb: 255 92 108;
   --font-display: 'Space Grotesk', system-ui, -apple-system, sans-serif;
   --font-body: 'Inter', system-ui, -apple-system, sans-serif;
   --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;

@@ -9,6 +9,7 @@ import { decisionTone } from '@/lib/utils';
 import { Badge, Button, Card, Input, Skeleton, Textarea } from '@/components/ui/primitives';
 import { useToast } from '@/components/Providers';
 import { useAppSession } from '@/components/app/AppContext';
+import { QueryError } from '@/components/app/QueryError';
 
 export default function PoliciesPage() {
   const queryClient = useQueryClient();
@@ -31,7 +32,14 @@ export default function PoliciesPage() {
   const [simArgs, setSimArgs] = useState('{"query":"quarterly roadmap"}');
   const [simResult, setSimResult] = useState<PolicySimulationResult | null>(null);
 
-  const { data, isLoading } = useQuery({
+  const {
+    data,
+    isLoading,
+    isError: policiesIsError,
+    error: policiesError,
+    refetch: refetchPolicies,
+    isFetching: policiesFetching,
+  } = useQuery({
     queryKey: ['policies'],
     queryFn: () =>
       api<{
@@ -42,7 +50,13 @@ export default function PoliciesPage() {
       }>('/api/policies?includeDisabled=true'),
   });
 
-  const { data: templatesData } = useQuery({
+  const {
+    data: templatesData,
+    isError: templatesIsError,
+    error: templatesError,
+    refetch: refetchTemplates,
+    isFetching: templatesFetching,
+  } = useQuery({
     queryKey: ['policy-templates'],
     queryFn: () => api<{ templates: PolicyTemplate[] }>('/v1/policies/templates'),
   });
@@ -215,7 +229,15 @@ export default function PoliciesPage() {
       </Card>
 
       {/* Templates */}
-      {isAdmin && templatesData?.templates?.length ? (
+      {isAdmin && templatesIsError ? (
+        <QueryError
+          compact
+          title="Failed to load policy templates"
+          error={templatesError}
+          onRetry={() => refetchTemplates()}
+          isRetrying={templatesFetching}
+        />
+      ) : isAdmin && templatesData?.templates?.length ? (
         <div className="flex flex-wrap items-center gap-2 text-xs">
           <span className="text-muted">Apply full template (to agent above or global if blank):</span>
           {templatesData.templates.map((tpl) => (
@@ -296,6 +318,13 @@ export default function PoliciesPage() {
       {/* Rules table */}
       {isLoading ? (
         <Skeleton className="h-64 w-full" />
+      ) : policiesIsError ? (
+        <QueryError
+          title="Failed to load policies"
+          error={policiesError}
+          onRetry={() => refetchPolicies()}
+          isRetrying={policiesFetching}
+        />
       ) : (
         <div className="space-y-4">
           <Card className="p-0 overflow-hidden">

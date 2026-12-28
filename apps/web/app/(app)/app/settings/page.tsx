@@ -9,6 +9,7 @@ import { formatRelative } from '@/lib/utils';
 import { Badge, Button, Card, Input } from '@/components/ui/primitives';
 import { useToast } from '@/components/Providers';
 import { useAppSession } from '@/components/app/AppContext';
+import { QueryError } from '@/components/app/QueryError';
 
 export default function SettingsPage() {
   const queryClient = useQueryClient();
@@ -23,19 +24,37 @@ export default function SettingsPage() {
   const [hookUrl, setHookUrl] = useState('');
   const [revealedSecret, setRevealedSecret] = useState<string | null>(null);
 
-  const { data: membersData } = useQuery({
+  const {
+    data: membersData,
+    isError: membersIsError,
+    error: membersError,
+    refetch: refetchMembers,
+    isFetching: membersFetching,
+  } = useQuery({
     queryKey: ['members', tenantId],
     enabled: Boolean(tenantId),
     queryFn: () => api<{ members: MemberRecord[] }>(`/api/tenants/${tenantId}/members`),
   });
 
-  const { data: hooksData } = useQuery({
+  const {
+    data: hooksData,
+    isError: hooksIsError,
+    error: hooksError,
+    refetch: refetchHooks,
+    isFetching: hooksFetching,
+  } = useQuery({
     queryKey: ['webhooks', tenantId],
     enabled: Boolean(tenantId),
     queryFn: () => api<{ endpoints: WebhookEndpoint[] }>('/api/webhooks'),
   });
 
-  const { data: deliveriesData } = useQuery({
+  const {
+    data: deliveriesData,
+    isError: deliveriesIsError,
+    error: deliveriesError,
+    refetch: refetchDeliveries,
+    isFetching: deliveriesFetching,
+  } = useQuery({
     queryKey: ['webhook-deliveries', tenantId],
     enabled: Boolean(tenantId),
     queryFn: () => api<{ deliveries: WebhookDelivery[] }>('/api/webhooks/deliveries'),
@@ -43,7 +62,13 @@ export default function SettingsPage() {
     refetchOnMount: 'always',
   });
 
-  const { data: userSessionsData } = useQuery({
+  const {
+    data: userSessionsData,
+    isError: userSessionsIsError,
+    error: userSessionsError,
+    refetch: refetchUserSessions,
+    isFetching: userSessionsFetching,
+  } = useQuery({
     queryKey: ['user-sessions'],
     queryFn: () => api<{ sessions: UserSessionRecord[] }>('/api/auth/sessions'),
   });
@@ -142,7 +167,9 @@ export default function SettingsPage() {
 
       {/* Members & Invitations */}
       <Card className="space-y-4">
-        <h2 className="text-sm font-semibold">Organization members ({membersData?.members?.length ?? 0})</h2>
+        <h2 className="text-sm font-semibold">
+          Organization members{membersIsError ? '' : ` (${membersData?.members?.length ?? 0})`}
+        </h2>
         {isAdmin && tenantId && (
           <form
             onSubmit={(e) => {
@@ -173,26 +200,36 @@ export default function SettingsPage() {
             </Button>
           </form>
         )}
-        <div className="overflow-x-auto">
-          <table className="w-full text-xs">
-            <thead className="border-b border-line text-muted">
-              <tr>
-                <th className="py-2 text-left font-medium">Name</th>
-                <th className="py-2 text-left font-medium">Email</th>
-                <th className="py-2 text-left font-medium">Role</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-line/60">
-              {(membersData?.members ?? []).map((m) => (
-                <tr key={m.userId}>
-                  <td className="py-2 text-ink">{m.name}</td>
-                  <td className="py-2 font-mono text-muted">{m.email}</td>
-                  <td className="py-2"><Badge tone="allow">{m.role}</Badge></td>
+        {membersIsError ? (
+          <QueryError
+            compact
+            title="Failed to load organization members"
+            error={membersError}
+            onRetry={() => refetchMembers()}
+            isRetrying={membersFetching}
+          />
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs">
+              <thead className="border-b border-line text-muted">
+                <tr>
+                  <th className="py-2 text-left font-medium">Name</th>
+                  <th className="py-2 text-left font-medium">Email</th>
+                  <th className="py-2 text-left font-medium">Role</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+              </thead>
+              <tbody className="divide-y divide-line/60">
+                {(membersData?.members ?? []).map((m) => (
+                  <tr key={m.userId}>
+                    <td className="py-2 text-ink">{m.name}</td>
+                    <td className="py-2 font-mono text-muted">{m.email}</td>
+                    <td className="py-2"><Badge tone="allow">{m.role}</Badge></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
       </Card>
 
       {/* Webhooks */}
@@ -236,23 +273,41 @@ export default function SettingsPage() {
             </Button>
           </form>
         )}
-        <div className="space-y-2">
-          {(hooksData?.endpoints ?? []).map((ep) => (
-            <div key={ep.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-line/70 bg-bg px-3 py-2 text-xs">
-              <div>
-                <div className="font-medium text-ink">{ep.name}</div>
-                <div className="font-mono text-muted">{ep.url}</div>
+        {hooksIsError ? (
+          <QueryError
+            compact
+            title="Failed to load webhook endpoints"
+            error={hooksError}
+            onRetry={() => refetchHooks()}
+            isRetrying={hooksFetching}
+          />
+        ) : (
+          <div className="space-y-2">
+            {(hooksData?.endpoints ?? []).map((ep) => (
+              <div key={ep.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-line/70 bg-bg px-3 py-2 text-xs">
+                <div>
+                  <div className="font-medium text-ink">{ep.name}</div>
+                  <div className="font-mono text-muted">{ep.url}</div>
+                </div>
+                {isAdmin && (
+                  <Button size="sm" variant="danger" onClick={() => deleteHook.mutate(ep.id)}>
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </Button>
+                )}
               </div>
-              {isAdmin && (
-                <Button size="sm" variant="danger" onClick={() => deleteHook.mutate(ep.id)}>
-                  <Trash2 className="h-3.5 w-3.5" />
-                </Button>
-              )}
-            </div>
-          ))}
-        </div>
+            ))}
+          </div>
+        )}
 
-        {(deliveriesData?.deliveries?.length ?? 0) > 0 && (
+        {deliveriesIsError ? (
+          <QueryError
+            compact
+            title="Failed to load webhook deliveries"
+            error={deliveriesError}
+            onRetry={() => refetchDeliveries()}
+            isRetrying={deliveriesFetching}
+          />
+        ) : (deliveriesData?.deliveries?.length ?? 0) > 0 && (
           <div className="overflow-x-auto pt-2">
             <table className="w-full text-xs">
               <thead className="border-b border-line text-muted">
@@ -309,7 +364,15 @@ export default function SettingsPage() {
           </Button>
         </div>
         <div className="space-y-2">
-          {(userSessionsData?.sessions ?? []).length === 0 ? (
+          {userSessionsIsError ? (
+            <QueryError
+              compact
+              title="Failed to load active sessions"
+              error={userSessionsError}
+              onRetry={() => refetchUserSessions()}
+              isRetrying={userSessionsFetching}
+            />
+          ) : (userSessionsData?.sessions ?? []).length === 0 ? (
             <p className="text-xs text-muted">No cookie sessions listed for this principal.</p>
           ) : (
             userSessionsData!.sessions.map((s) => (

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { createContext, useCallback, useContext, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useEventStream, type StreamStatus } from '@/hooks/useEventStream';
 import type { AuthMeResponse, StreamEventPayload } from '@/lib/types';
@@ -35,10 +35,20 @@ export function AppProvider({
   const { pushToast } = useToast();
   const [liveEvents, setLiveEvents] = useState<StreamEventPayload[]>([]);
   const [timeRange, setTimeRange] = useState<TimeRangeKey>('24h');
+  const activeTenantId = initialSession.activeTenant?.id ?? '';
+
+  useEffect(() => {
+    setLiveEvents([]);
+  }, [activeTenantId]);
 
   const onEvent = useCallback(
     (type: string, data: StreamEventPayload) => {
-      setLiveEvents((prev) => [{ ...data, type }, ...prev].slice(0, 80));
+      setLiveEvents((prev) => {
+        if (data.id && prev.some((e) => e.id === data.id && e.type === type)) {
+          return prev;
+        }
+        return [{ ...data, type }, ...prev].slice(0, 80);
+      });
       if (type === 'approval.created') {
         queryClient.invalidateQueries({ queryKey: ['approvals'] });
         queryClient.invalidateQueries({ queryKey: ['metrics'] });
@@ -57,7 +67,7 @@ export function AppProvider({
     [pushToast, queryClient]
   );
 
-  const streamStatus = useEventStream(onEvent);
+  const streamStatus = useEventStream(onEvent, activeTenantId);
 
   return (
     <AppContext.Provider

@@ -25,7 +25,9 @@ test.describe('Authenticated console flows', () => {
     await page.getByRole('link', { name: 'Audit & Integrity' }).click();
     await expect(page.getByRole('heading', { name: 'Audit & Integrity' })).toBeVisible();
     await page.getByRole('button', { name: 'Verify chain' }).click();
-    await expect(page.getByText(/Verified intact|Integrity violation/i)).toBeVisible();
+    await expect(
+      page.getByRole('main').getByText(/^(Verified intact|Integrity violation detected)$/)
+    ).toBeVisible();
 
     await page.getByRole('button', { name: 'Sign out' }).click();
     await expect(page).toHaveURL(/\/login/);

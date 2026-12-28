@@ -19,13 +19,21 @@ import type { ApprovalRecord, AuditEntry, MetricsSnapshot } from '@/lib/types';
 import { cn, decisionTone, formatRelative, isAdminAuditDecision, timeRangeToSince } from '@/lib/utils';
 import { Badge, Card, Skeleton } from '@/components/ui/primitives';
 import { useAppSession } from '@/components/app/AppContext';
+import { QueryError } from '@/components/app/QueryError';
 
 export default function OverviewPage() {
   const { session, liveEvents, streamStatus, timeRange } = useAppSession();
   const activeTenantId = session.activeTenant?.id ?? '';
   const sinceIso = useMemo(() => timeRangeToSince(timeRange), [timeRange]);
 
-  const { data: metrics, isLoading: metricsLoading } = useQuery({
+  const {
+    data: metrics,
+    isLoading: metricsLoading,
+    isError: metricsIsError,
+    error: metricsError,
+    refetch: refetchMetrics,
+    isFetching: metricsFetching,
+  } = useQuery({
     queryKey: ['metrics', activeTenantId, timeRange],
     queryFn: () => {
       const qs = sinceIso ? `?since=${encodeURIComponent(sinceIso)}` : '';
@@ -34,7 +42,14 @@ export default function OverviewPage() {
     refetchInterval: 15_000,
   });
 
-  const { data: auditData, isLoading: auditLoading } = useQuery({
+  const {
+    data: auditData,
+    isLoading: auditLoading,
+    isError: auditIsError,
+    error: auditError,
+    refetch: refetchAudit,
+    isFetching: auditFetching,
+  } = useQuery({
     queryKey: ['audit', activeTenantId, 100, timeRange],
     queryFn: () => {
       const qs = new URLSearchParams({ limit: '100' });
@@ -44,7 +59,14 @@ export default function OverviewPage() {
     refetchInterval: 20_000,
   });
 
-  const { data: approvalsData } = useQuery({
+  const {
+    data: approvalsData,
+    isLoading: approvalsLoading,
+    isError: approvalsIsError,
+    error: approvalsError,
+    refetch: refetchApprovals,
+    isFetching: approvalsFetching,
+  } = useQuery({
     queryKey: ['approvals', activeTenantId, 'pending'],
     queryFn: () => api<{ approvals: ApprovalRecord[] }>('/api/approvals?status=pending'),
   });
@@ -106,13 +128,22 @@ export default function OverviewPage() {
 
       {/* KPI cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        {metricsLoading ? (
+        {metricsLoading && !metricsIsError ? (
           <>
             <Skeleton className="h-28" />
             <Skeleton className="h-28" />
             <Skeleton className="h-28" />
             <Skeleton className="h-28" />
           </>
+        ) : metricsIsError ? (
+          <div className="sm:col-span-2 lg:col-span-4">
+            <QueryError
+              title="Failed to load gateway metrics"
+              error={metricsError}
+              onRetry={() => refetchMetrics()}
+              isRetrying={metricsFetching}
+            />
+          </div>
         ) : (
           <>
             <Card className="space-y-2">
@@ -134,10 +165,24 @@ export default function OverviewPage() {
                 <span>Pending approvals</span>
                 <Clock className="h-4 w-4 text-review" />
               </div>
-              <div className="font-mono text-2xl font-semibold text-review">{pendingCount}</div>
-              <Link href="/app/approvals" className="inline-flex items-center gap-1 text-xs text-review hover:underline">
-                Review inbox <ArrowRight className="h-3 w-3" />
-              </Link>
+              {approvalsIsError ? (
+                <QueryError
+                  compact
+                  title="Unavailable"
+                  error={approvalsError}
+                  onRetry={() => refetchApprovals()}
+                  isRetrying={approvalsFetching}
+                />
+              ) : (
+                <>
+                  <div className="font-mono text-2xl font-semibold text-review">
+                    {approvalsLoading ? '…' : pendingCount}
+                  </div>
+                  <Link href="/app/approvals" className="inline-flex items-center gap-1 text-xs text-review hover:underline">
+                    Review inbox <ArrowRight className="h-3 w-3" />
+                  </Link>
+                </>
+              )}
             </Card>
             <Card className="space-y-2">
               <div className="flex items-center justify-between text-xs text-muted">
@@ -180,27 +225,41 @@ export default function OverviewPage() {
             </span>
           </div>
           <div className="h-64 w-full">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={breakdownData} margin={{ top: 8, right: 12, left: -16, bottom: 0 }}>
-                <CartesianGrid stroke="#2B3A4A" strokeDasharray="3 3" vertical={false} />
-                <XAxis dataKey="name" stroke="#8FA3B5" tick={{ fontSize: 11 }} />
-                <YAxis stroke="#8FA3B5" tick={{ fontSize: 11 }} allowDecimals={false} />
-                <Tooltip
-                  contentStyle={{
-                    backgroundColor: '#0B1118',
-                    borderColor: '#2B3A4A',
-                    borderRadius: '6px',
-                    fontSize: '12px',
-                    color: '#EAF2F8',
-                  }}
+            {metricsIsError ? (
+              <div className="flex h-full items-center justify-center">
+                <QueryError
+                  title="Decision breakdown unavailable"
+                  error={metricsError}
+                  onRetry={() => refetchMetrics()}
+                  isRetrying={metricsFetching}
+                  className="w-full"
                 />
-                <Bar dataKey="value" radius={[4, 4, 0, 0]}>
-                  {breakdownData.map((entry, idx) => (
-                    <Cell key={idx} fill={entry.fill} />
-                  ))}
-                </Bar>
-              </BarChart>
-            </ResponsiveContainer>
+              </div>
+            ) : metricsLoading ? (
+              <Skeleton className="h-full w-full" />
+            ) : (
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={breakdownData} margin={{ top: 8, right: 12, left: -16, bottom: 0 }}>
+                  <CartesianGrid stroke="#2B3A4A" strokeDasharray="3 3" vertical={false} />
+                  <XAxis dataKey="name" stroke="#8FA3B5" tick={{ fontSize: 11 }} />
+                  <YAxis stroke="#8FA3B5" tick={{ fontSize: 11 }} allowDecimals={false} />
+                  <Tooltip
+                    contentStyle={{
+                      backgroundColor: '#0B1118',
+                      borderColor: '#2B3A4A',
+                      borderRadius: '6px',
+                      fontSize: '12px',
+                      color: '#EAF2F8',
+                    }}
+                  />
+                  <Bar dataKey="value" radius={[4, 4, 0, 0]}>
+                    {breakdownData.map((entry, idx) => (
+                      <Cell key={idx} fill={entry.fill} />
+                    ))}
+                  </Bar>
+                </BarChart>
+              </ResponsiveContainer>
+            )}
           </div>
         </Card>
 
@@ -256,6 +315,13 @@ export default function OverviewPage() {
         </div>
         {auditLoading ? (
           <Skeleton className="h-36 w-full" />
+        ) : auditIsError ? (
+          <QueryError
+            title="Failed to load audit entries for heatmap"
+            error={auditError}
+            onRetry={() => refetchAudit()}
+            isRetrying={auditFetching}
+          />
         ) : heatmap.agents.length === 0 || heatmap.tools.length === 0 ? (
           <p className="text-xs text-muted py-8 text-center">No recent audit entries to plot yet.</p>
         ) : (
