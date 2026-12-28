@@ -9,6 +9,7 @@ import { McpUpstreamManager } from './mcp-client.mjs';
 import { PolicySyncCoordinator } from './policy-sync.mjs';
 import { WebhookDeliveryWorker, buildApprovalWebhookPayload } from './webhooks.mjs';
 import { AuditCheckpointWorker } from './audit-checkpoints.mjs';
+import { InMemoryUsageMeter, RedisPostgresUsageMeter } from './billing.mjs';
 import { createCompositeScanner, createExternalClassifierScanner, createRegexScanner } from './scanners/index.mjs';
 import { createFastifyApp } from './http/app.mjs';
 import { createMetricsRegistry } from './http/metrics.mjs';
@@ -232,25 +233,34 @@ async function startServer() {
     : null;
   webhookWorker?.start();
 
-  const checkpointWorker = stores.checkpointSigner?.canSign
-    ? new AuditCheckpointWorker({
-        checkpointStore: stores.checkpointStore,
-        auditStore: stores.auditStore,
-        signer: stores.checkpointSigner,
-        intervalMs: config.auditCheckpointIntervalMs,
-        onError: (err, tenantId) => {
-          console.error(
-            JSON.stringify({
-              level: 'error',
-              msg: 'audit_checkpoint_worker_error',
-              tenantId: tenantId || null,
-              error: err instanceof Error ? err.message : 'unknown error',
-            })
-          );
-        },
-      })
-    : null;
+  const checkpointWorker =
+    process.env.AUDIT_CHECKPOINT_WORKER_ENABLED !== 'false' && stores.checkpointSigner?.canSign
+      ? new AuditCheckpointWorker({
+          checkpointStore: stores.checkpointStore,
+          auditStore: stores.auditStore,
+          signer: stores.checkpointSigner,
+          intervalMs: config.auditCheckpointIntervalMs,
+          onError: (err, tenantId) => {
+            console.error(
+              JSON.stringify({
+                level: 'error',
+                msg: 'audit_checkpoint_worker_error',
+                tenantId: tenantId || null,
+                error: err instanceof Error ? err.message : 'unknown error',
+              })
+            );
+          },
+        })
+      : null;
   checkpointWorker?.start();
+
+  const usageMeter = stores.pgPool
+    ? new RedisPostgresUsageMeter({
+        redis: stores.redisClient,
+        pool: stores.pgPool,
+        planLimits: { free: config.planLimitFree, team: config.planLimitTeam },
+      })
+    : new InMemoryUsageMeter({ free: config.planLimitFree, team: config.planLimitTeam });
 
   const app = createFastifyApp({
     config,
@@ -273,6 +283,7 @@ async function startServer() {
     loginThrottle: stores.loginThrottle,
     emailSender: stores.emailSender,
     eventBroker: stores.eventBroker,
+    usageMeter,
     policySync,
     pgPool: stores.pgPool,
     rateLimiter: stores.rateLimiter,

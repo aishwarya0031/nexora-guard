@@ -27,6 +27,8 @@ import { registerMcpRoutes } from './routes/mcp.mjs';
 import { registerRemoteMcpRoutes } from './routes/mcp-remote.mjs';
 import { registerPhase2Routes } from './routes/phase2.mjs';
 import { registerEventRoutes } from './routes/events.mjs';
+import { InMemoryUsageMeter, StripeBillingClient } from '../billing.mjs';
+import { registerBillingRoutes } from './routes/billing.mjs';
 import { registerAdminRoutes } from './routes/admin.mjs';
 
 /**
@@ -67,6 +69,13 @@ export function createFastifyApp(deps) {
     captchaVerifier = null,
     emailSender = createEmailSender({ driver: 'console' }),
     eventBroker = new EventStreamBroker(),
+    usageMeter = new InMemoryUsageMeter({ free: config.planLimitFree, team: config.planLimitTeam }),
+    stripeClient = new StripeBillingClient({
+      enabled: Boolean(config.stripeEnabled),
+      secretKey: config.stripeSecretKey,
+      webhookSecret: config.stripeWebhookSecret,
+      prices: { team: config.stripePriceTeam, enterprise: config.stripePriceEnterprise },
+    }),
     policySync = null,
     pgPool = null,
     rateLimiter = gateway?.rateLimiter,
@@ -112,8 +121,11 @@ export function createFastifyApp(deps) {
   });
 
   app.removeContentTypeParser('application/json');
-  app.addContentTypeParser('application/json', { parseAs: 'string' }, (_req, body, done) => {
+  app.addContentTypeParser('application/json', { parseAs: 'string' }, (req, body, done) => {
     const text = typeof body === 'string' ? body.trim() : '';
+    if (String(req.raw.url || '').startsWith('/webhooks/stripe')) {
+      /** @type {any} */ (req).rawBody = typeof body === 'string' ? body : '';
+    }
     if (!text) return done(null, {});
     try {
       done(null, JSON.parse(text));
@@ -213,6 +225,8 @@ export function createFastifyApp(deps) {
     captchaVerifier,
     emailSender,
     eventBroker,
+    usageMeter,
+    stripeClient,
     policySync,
     rateLimiter,
     backends,
@@ -225,6 +239,7 @@ export function createFastifyApp(deps) {
     await registerTenantRoutes(instance, ctx);
     await registerPhase2Routes(instance, ctx);
     await registerEventRoutes(instance, ctx);
+    await registerBillingRoutes(instance, ctx);
     await registerMcpRoutes(instance, ctx);
     await registerRemoteMcpRoutes(instance, ctx);
     instance.register(async (adminScope) => {

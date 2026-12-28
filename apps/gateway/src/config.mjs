@@ -156,6 +156,14 @@ export function loadConfig(env = process.env) {
       }
     })(),
     auditCheckpointIntervalMs: Number(env.AUDIT_CHECKPOINT_INTERVAL_MS || 300_000),
+    billingEnforced: env.BILLING_ENFORCED === 'true',
+    planLimitFree: Number(env.PLAN_LIMIT_FREE || 10_000),
+    planLimitTeam: Number(env.PLAN_LIMIT_TEAM || 250_000),
+    stripeEnabled: env.STRIPE_ENABLED === 'true',
+    stripeSecretKey: String(env.STRIPE_SECRET_KEY || '').trim(),
+    stripeWebhookSecret: String(env.STRIPE_WEBHOOK_SECRET || '').trim(),
+    stripePriceTeam: String(env.STRIPE_PRICE_TEAM || '').trim(),
+    stripePriceEnterprise: String(env.STRIPE_PRICE_ENTERPRISE || '').trim(),
   };
 }
 
