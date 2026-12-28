@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import Fastify from 'fastify';
 import cors from '@fastify/cors';
+import rateLimit from '@fastify/rate-limit';
 import { ZodError } from 'zod';
 import { ApprovalError } from '../approvals.mjs';
 import { McpUpstreamError } from '../mcp-client.mjs';
@@ -78,6 +79,7 @@ export function createFastifyApp(deps) {
     }),
     policySync = null,
     pgPool = null,
+    redisClient = null,
     rateLimiter = gateway?.rateLimiter,
     backends = {
       auditStore: 'in_memory',
@@ -170,6 +172,20 @@ export function createFastifyApp(deps) {
     credentials: true,
   });
 
+  // Opt-in per-route rate limiting (global: false) backed by Redis when configured
+  // so limits apply consistently across horizontally scaled gateway replicas.
+  const httpRateLimitRedis = redisClient || (rateLimiter && 'redis' in rateLimiter ? rateLimiter.redis : null);
+  app.register(rateLimit, {
+    global: false,
+    skipOnError: false,
+    ...(httpRateLimitRedis ? { redis: httpRateLimitRedis, nameSpace: 'nexora:rl:http:' } : {}),
+    errorResponseBuilder: (_req, context) => ({
+      statusCode: 429,
+      error: 'Too Many Requests',
+      message: `Rate limit exceeded; retry in ${context.after}.`,
+    }),
+  });
+
   app.setErrorHandler((err, _req, reply) => {
     const anyErr = /** @type {any} */ (err);
     if (
@@ -186,6 +202,12 @@ export function createFastifyApp(deps) {
     }
     if (err instanceof ZodError) {
       return reply.code(400).send({ error: 'Invalid request payload' });
+    }
+    if (anyErr?.statusCode === 429) {
+      return reply.code(429).send({
+        error: anyErr.error || 'Too Many Requests',
+        message: anyErr.message || 'Rate limit exceeded',
+      });
     }
     if (anyErr?.statusCode === 413) {
       return reply.code(413).send({ error: 'Request body exceeds 1MB limit' });

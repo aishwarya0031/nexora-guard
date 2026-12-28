@@ -23,7 +23,16 @@ function signStripePayload(rawBody, secret, timestampSec = Math.floor(Date.now()
   return `t=${timestampSec},v1=${sig}`;
 }
 
-function makeTestApp({ billingEnforced = true, planLimitFree = 2, stripeEnabled = false, webhookSecret = '' } = {}) {
+function makeTestApp({
+  billingEnforced = true,
+  planLimitFree = 2,
+  stripeEnabled = false,
+  webhookSecret = '',
+  billingUsageRateLimitMax = 60,
+  billingCheckoutRateLimitMax = 10,
+  billingPortalRateLimitMax = 10,
+  stripeWebhookRateLimitMax = 120,
+} = {}) {
   const tenantStore = new InMemoryTenantStore();
   const agentRegistry = new InMemoryAgentRegistry();
   const auditStore = new InMemoryAuditStore();
@@ -79,6 +88,10 @@ function makeTestApp({ billingEnforced = true, planLimitFree = 2, stripeEnabled 
     stripeWebhookSecret: webhookSecret,
     stripePriceTeam: 'price_team_test',
     stripePriceEnterprise: 'price_ent_test',
+    billingUsageRateLimitMax,
+    billingCheckoutRateLimitMax,
+    billingPortalRateLimitMax,
+    stripeWebhookRateLimitMax,
   };
   const app = createFastifyApp({
     config,
@@ -237,6 +250,56 @@ test('POST /webhooks/stripe verifies exact rawBody whitespace and rejects tamper
     });
     assert.equal(replayRes.statusCode, 200);
     assert.equal(replayRes.json().duplicate, true);
+  } finally {
+    await app.close();
+  }
+});
+
+test('all 4 billing routes enforce per-route HTTP 429 rate limiting with Retry-After', async () => {
+  const whSecret = 'whsec_rate_limit_test_12345';
+  const { app } = makeTestApp({
+    stripeEnabled: true,
+    webhookSecret: whSecret,
+    billingUsageRateLimitMax: 2,
+    billingCheckoutRateLimitMax: 2,
+    billingPortalRateLimitMax: 2,
+    stripeWebhookRateLimitMax: 2,
+  });
+  await app.ready();
+  try {
+    const authHeader = { authorization: 'Bearer admin-secret-token-value-12345' };
+
+    for (const req of [
+      { method: 'GET', url: '/api/billing/usage', headers: authHeader, expected: 200 },
+      { method: 'POST', url: '/api/billing/checkout', headers: authHeader, payload: { plan: 'team' }, expected: 400 },
+      { method: 'POST', url: '/api/billing/portal', headers: authHeader, expected: 404 },
+      {
+        method: 'POST',
+        url: '/webhooks/stripe',
+        headers: { 'content-type': 'application/json', 'stripe-signature': 't=1,v1=deadbeef' },
+        payload: '{}',
+        expected: 400,
+      },
+    ]) {
+      const r1 = await app.inject(req);
+      const r2 = await app.inject(req);
+      const r3 = await app.inject(req);
+      assert.notEqual(r1.statusCode, 429, `${req.url} call 1 should be allowed`);
+      assert.notEqual(r2.statusCode, 429, `${req.url} call 2 should be allowed`);
+      assert.equal(r3.statusCode, 429, `${req.url} call 3 must return 429`);
+      assert.ok(r3.headers['retry-after'], `${req.url} 429 must include Retry-After header`);
+      assert.equal(r3.json().error, 'Too Many Requests');
+      assert.ok(req.expected >= 200);
+    }
+
+    // Verify /webhooks/stripe blocks invalid-signature floods at 429 before HMAC check
+    const flood = await app.inject({
+      method: 'POST',
+      url: '/webhooks/stripe',
+      headers: { 'content-type': 'application/json', 'stripe-signature': 'invalid' },
+      payload: '{}',
+    });
+    assert.equal(flood.statusCode, 429);
   } finally {
     await app.close();
   }

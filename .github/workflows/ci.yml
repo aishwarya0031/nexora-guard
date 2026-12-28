@@ -206,7 +206,7 @@ jobs:
           docker compose --profile prod-like config --quiet
 
       - name: Trivy container vulnerability scan (high/critical)
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: nexora-guard-gateway:ci
           format: table
@@ -215,7 +215,7 @@ jobs:
           severity: CRITICAL,HIGH
 
       - name: Generate CycloneDX SBOM for gateway image
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: nexora-guard-gateway:ci
           format: cyclonedx

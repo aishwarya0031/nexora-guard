@@ -286,6 +286,7 @@ async function startServer() {
     usageMeter,
     policySync,
     pgPool: stores.pgPool,
+    redisClient: stores.redisClient,
     rateLimiter: stores.rateLimiter,
     backends: stores.backends,
     metrics,

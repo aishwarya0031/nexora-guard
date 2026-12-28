@@ -4,6 +4,13 @@ import pg from '../../apps/gateway/node_modules/pg/lib/index.js';
 import Redis from '../../apps/gateway/node_modules/ioredis/built/index.js';
 import { RedisPostgresUsageMeter, currentUsagePeriod } from '../../apps/gateway/src/billing.mjs';
 import { PostgresTenantStore } from '../../apps/gateway/src/tenancy.mjs';
+import { TokenAuthenticator, hashToken } from '../../apps/gateway/src/auth.mjs';
+import { PolicyEngine } from '../../apps/gateway/src/policy.mjs';
+import { InMemoryAuditStore } from '../../apps/gateway/src/audit.mjs';
+import { ApprovalInbox } from '../../apps/gateway/src/approvals.mjs';
+import { SessionRecorder } from '../../apps/gateway/src/replay.mjs';
+import { SecurityGateway } from '../../apps/gateway/src/gateway.mjs';
+import { createFastifyApp } from '../../apps/gateway/src/http/app.mjs';
 
 const ENABLED = process.env.LIVE_INFRA_TEST === '1';
 const DB_URL = process.env.TEST_DATABASE_URL || '';
@@ -82,5 +89,60 @@ test('Phase 4 live PG16 + Redis7: usage metering, FORCE RLS isolation, stripe we
     await redis.quit().catch(() => {});
     await pool.end().catch(() => {});
     await adminPool.end().catch(() => {});
+  }
+});
+
+test('Phase 4 live Redis 7: billing @fastify/rate-limit shares counters across two gateway replicas', { skip: !ENABLED }, async () => {
+  const redis = new Redis(REDIS_URL);
+  const makeReplica = () => {
+    const policy = { version: 1, defaultAction: 'deny', rules: [] };
+    const policyEngine = new PolicyEngine(policy);
+    const auditStore = new InMemoryAuditStore();
+    const approvalInbox = new ApprovalInbox({ ttlMs: 60_000 });
+    const sessionRecorder = new SessionRecorder();
+    const authenticator = new TokenAuthenticator({
+      adminCredentials: [{ id: 'admin-a', digest: Buffer.from(hashToken('live-rl-admin-token-12345'), 'hex'), authMethod: 'bearer_hash' }],
+      agentCredentials: [],
+    });
+    const gateway = new SecurityGateway({ policyEngine, auditStore, approvalInbox, sessionRecorder });
+    return createFastifyApp({
+      config: {
+        nodeEnv: 'test',
+        isProduction: false,
+        allowInsecureDevAuth: false,
+        allowedOrigins: [],
+        upstreamMode: 'mock',
+        billingUsageRateLimitMax: 2,
+      },
+      policy,
+      policyEngine,
+      authenticator,
+      auditStore,
+      approvalInbox,
+      sessionRecorder,
+      gateway,
+      redisClient: redis,
+    });
+  };
+  const r1 = makeReplica();
+  const r2 = makeReplica();
+  const remoteAddress = '198.51.100.42';
+  const auth = { authorization: 'Bearer live-rl-admin-token-12345' };
+  try {
+    await r1.ready();
+    await r2.ready();
+    const res1 = await r1.inject({ method: 'GET', url: '/api/billing/usage', headers: auth, remoteAddress });
+    const res2 = await r2.inject({ method: 'GET', url: '/api/billing/usage', headers: auth, remoteAddress });
+    const res3 = await r1.inject({ method: 'GET', url: '/api/billing/usage', headers: auth, remoteAddress });
+    assert.equal(res1.statusCode, 200);
+    assert.equal(res2.statusCode, 200);
+    assert.equal(res3.statusCode, 429);
+    assert.ok(res3.headers['retry-after']);
+  } finally {
+    await r1.close().catch(() => {});
+    await r2.close().catch(() => {});
+    const keys = await redis.keys('nexora:rl:http:*').catch(() => []);
+    if (keys.length > 0) await redis.del(...keys).catch(() => {});
+    await redis.quit().catch(() => {});
   }
 });
