@@ -9,6 +9,7 @@ import { decisionTone, formatRelative, timeRangeToSince } from '@/lib/utils';
 import { Badge, Button, Card, Skeleton } from '@/components/ui/primitives';
 import { useToast } from '@/components/Providers';
 import { useAppSession } from '@/components/app/AppContext';
+import { QueryError } from '@/components/app/QueryError';
 
 export default function AuditPage() {
   const queryClient = useQueryClient();
@@ -24,7 +25,14 @@ export default function AuditPage() {
     reason?: string;
   } | null>(null);
 
-  const { data: auditData, isLoading } = useQuery({
+  const {
+    data: auditData,
+    isLoading,
+    isError: auditIsError,
+    error: auditError,
+    refetch: refetchAudit,
+    isFetching: auditFetching,
+  } = useQuery({
     queryKey: ['audit', activeTenantId, 200, timeRange],
     queryFn: () => {
       const qs = new URLSearchParams({ limit: '200' });
@@ -33,7 +41,13 @@ export default function AuditPage() {
     },
   });
 
-  const { data: checkpointsData } = useQuery({
+  const {
+    data: checkpointsData,
+    isError: checkpointsIsError,
+    error: checkpointsError,
+    refetch: refetchCheckpoints,
+    isFetching: checkpointsFetching,
+  } = useQuery({
     queryKey: ['audit-checkpoints', activeTenantId],
     queryFn: () => api<{ checkpoints: CheckpointRecord[] }>('/api/audit/checkpoints?limit=20'),
   });
@@ -124,7 +138,15 @@ export default function AuditPage() {
         </Card>
         <Card className="space-y-2">
           <div className="text-xs text-muted">Latest Ed25519 checkpoint</div>
-          {latestCheckpoint ? (
+          {checkpointsIsError ? (
+            <QueryError
+              compact
+              title="Failed to load checkpoints"
+              error={checkpointsError}
+              onRetry={() => refetchCheckpoints()}
+              isRetrying={checkpointsFetching}
+            />
+          ) : latestCheckpoint ? (
             <div className="space-y-1 text-xs">
               <div className="flex items-center gap-2">
                 <Badge tone={latestCheckpoint.verification?.valid ? 'allow' : 'review'}>
@@ -144,6 +166,13 @@ export default function AuditPage() {
 
       {isLoading ? (
         <Skeleton className="h-72 w-full" />
+      ) : auditIsError ? (
+        <QueryError
+          title="Failed to load audit log"
+          error={auditError}
+          onRetry={() => refetchAudit()}
+          isRetrying={auditFetching}
+        />
       ) : (
         <Card className="p-0 overflow-hidden">
           <div className="overflow-x-auto">

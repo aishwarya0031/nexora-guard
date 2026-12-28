@@ -190,7 +190,7 @@ export default function ApprovalsPage() {
                 </div>
                 <div className="rounded-md border border-line/70 bg-bg p-3">
                   <div className="text-muted">Expires</div>
-                  <div className="mt-0.5 font-mono text-ink">{formatRelative(selected.expiresAt)}</div>
+                  <div className="mt-0.5 font-mono text-ink">{formatRelative(selected.expiresAt, { expiry: true })}</div>
                 </div>
               </div>
 

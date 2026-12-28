@@ -8,6 +8,7 @@ import type { DiscoveredTool, ToolPinRecord, UpstreamServerRecord } from '@/lib/
 import { Badge, Button, Card, Input, Skeleton } from '@/components/ui/primitives';
 import { useToast } from '@/components/Providers';
 import { useAppSession } from '@/components/app/AppContext';
+import { QueryError } from '@/components/app/QueryError';
 
 export default function ToolsPage() {
   const queryClient = useQueryClient();
@@ -18,7 +19,14 @@ export default function ToolsPage() {
   const [serverId, setServerId] = useState('');
   const [url, setUrl] = useState('');
 
-  const { data: toolsData, isLoading: toolsLoading } = useQuery({
+  const {
+    data: toolsData,
+    isLoading: toolsLoading,
+    isError: toolsIsError,
+    error: toolsError,
+    refetch: refetchTools,
+    isFetching: toolsFetching,
+  } = useQuery({
     queryKey: ['tools'],
     queryFn: () =>
       api<{
@@ -28,12 +36,25 @@ export default function ToolsPage() {
       }>('/api/tools'),
   });
 
-  const { data: upstreamsData } = useQuery({
+  const {
+    data: upstreamsData,
+    isError: upstreamsIsError,
+    error: upstreamsError,
+    refetch: refetchUpstreams,
+    isFetching: upstreamsFetching,
+  } = useQuery({
     queryKey: ['upstreams'],
     queryFn: () => api<{ upstreams: UpstreamServerRecord[] }>('/api/upstreams'),
   });
 
-  const { data: pinsData } = useQuery({
+  const {
+    data: pinsData,
+    isLoading: pinsLoading,
+    isError: pinsIsError,
+    error: pinsError,
+    refetch: refetchPins,
+    isFetching: pinsFetching,
+  } = useQuery({
     queryKey: ['tool-pins'],
     queryFn: () => api<{ pins: ToolPinRecord[] }>('/api/tools/pins'),
   });
@@ -135,7 +156,14 @@ export default function ToolsPage() {
       )}
 
       {/* Tenant upstreams */}
-      {upstreamsData?.upstreams?.length ? (
+      {upstreamsIsError ? (
+        <QueryError
+          title="Failed to load tenant upstreams"
+          error={upstreamsError}
+          onRetry={() => refetchUpstreams()}
+          isRetrying={upstreamsFetching}
+        />
+      ) : upstreamsData?.upstreams?.length ? (
         <Card className="p-0 overflow-hidden">
           <div className="border-b border-line px-4 py-2.5 text-xs font-semibold">
             Registered tenant upstreams ({upstreamsData.upstreams.length})
@@ -168,68 +196,86 @@ export default function ToolsPage() {
       ) : null}
 
       {/* Tool Pins */}
-      <Card className="p-0 overflow-hidden">
-        <div className="border-b border-line px-4 py-2.5 text-xs font-semibold">
-          Tool pins ({pinsData?.pins?.length ?? 0})
-        </div>
-        <div className="overflow-x-auto">
-          <table className="w-full text-xs">
-            <thead className="border-b border-line bg-bg/60 text-muted">
-              <tr>
-                <th className="px-3 py-2 text-left font-medium">Tool</th>
-                <th className="px-3 py-2 text-left font-medium">Status</th>
-                <th className="px-3 py-2 text-left font-medium">Description</th>
-                {isAdmin && <th className="px-3 py-2 text-right font-medium">Action</th>}
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-line/60">
-              {!pinsData?.pins?.length ? (
+      {pinsLoading ? (
+        <Skeleton className="h-40 w-full" />
+      ) : pinsIsError ? (
+        <QueryError
+          title="Failed to load tool pins"
+          error={pinsError}
+          onRetry={() => refetchPins()}
+          isRetrying={pinsFetching}
+        />
+      ) : (
+        <Card className="p-0 overflow-hidden">
+          <div className="border-b border-line px-4 py-2.5 text-xs font-semibold">
+            Tool pins ({pinsData?.pins?.length ?? 0})
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs">
+              <thead className="border-b border-line bg-bg/60 text-muted">
                 <tr>
-                  <td colSpan={isAdmin ? 4 : 3} className="px-3 py-8 text-center text-muted">
-                    No tool pins recorded yet.
-                  </td>
+                  <th className="px-3 py-2 text-left font-medium">Tool</th>
+                  <th className="px-3 py-2 text-left font-medium">Status</th>
+                  <th className="px-3 py-2 text-left font-medium">Description</th>
+                  {isAdmin && <th className="px-3 py-2 text-right font-medium">Action</th>}
                 </tr>
-              ) : (
-                pinsData.pins.map((p) => (
-                  <tr key={`${p.serverId}:${p.toolName}`}>
-                    <td className="px-3 py-2 font-mono">{p.serverId}.{p.toolName}</td>
-                    <td className="px-3 py-2">
-                      <Badge tone={p.status === 'pinned' || p.status === 'approved' ? 'allow' : p.status === 'blocked' ? 'block' : 'review'}>
-                        {p.status}
-                      </Badge>
+              </thead>
+              <tbody className="divide-y divide-line/60">
+                {!pinsData?.pins?.length ? (
+                  <tr>
+                    <td colSpan={isAdmin ? 4 : 3} className="px-3 py-8 text-center text-muted">
+                      No tool pins recorded yet.
                     </td>
-                    <td className="px-3 py-2 text-muted max-w-md">
-                      <div className="truncate">{p.description || '—'}</div>
-                      {p.status === 'needs_review' && p.pendingDescription && (
-                        <div className="mt-1 rounded border border-review/40 bg-review/10 px-2 py-1 text-[11px] text-review">
-                          Pending change: {p.pendingDescription}
-                        </div>
-                      )}
-                    </td>
-                    {isAdmin && (
-                      <td className="px-3 py-2 text-right">
-                        {(p.status === 'needs_review' || p.status === 'blocked') && (
-                          <Button
-                            size="sm"
-                            variant="primary"
-                            onClick={() => approvePin.mutate({ sId: p.serverId, toolName: p.toolName })}
-                          >
-                            <CheckCircle2 className="h-3.5 w-3.5" /> Approve
-                          </Button>
+                  </tr>
+                ) : (
+                  pinsData.pins.map((p) => (
+                    <tr key={`${p.serverId}:${p.toolName}`}>
+                      <td className="px-3 py-2 font-mono">{p.serverId}.{p.toolName}</td>
+                      <td className="px-3 py-2">
+                        <Badge tone={p.status === 'pinned' || p.status === 'approved' ? 'allow' : p.status === 'blocked' ? 'block' : 'review'}>
+                          {p.status}
+                        </Badge>
+                      </td>
+                      <td className="px-3 py-2 text-muted max-w-md">
+                        <div className="truncate">{p.description || '—'}</div>
+                        {p.status === 'needs_review' && p.pendingDescription && (
+                          <div className="mt-1 rounded border border-review/40 bg-review/10 px-2 py-1 text-[11px] text-review">
+                            Pending change: {p.pendingDescription}
+                          </div>
                         )}
                       </td>
-                    )}
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
-      </Card>
+                      {isAdmin && (
+                        <td className="px-3 py-2 text-right">
+                          {(p.status === 'needs_review' || p.status === 'blocked') && (
+                            <Button
+                              size="sm"
+                              variant="primary"
+                              onClick={() => approvePin.mutate({ sId: p.serverId, toolName: p.toolName })}
+                            >
+                              <CheckCircle2 className="h-3.5 w-3.5" /> Approve
+                            </Button>
+                          )}
+                        </td>
+                      )}
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </Card>
+      )}
 
       {/* Discovered Tools */}
       {toolsLoading ? (
         <Skeleton className="h-56 w-full" />
+      ) : toolsIsError ? (
+        <QueryError
+          title="Failed to load discovered MCP tools"
+          error={toolsError}
+          onRetry={() => refetchTools()}
+          isRetrying={toolsFetching}
+        />
       ) : (
         <Card className="p-0 overflow-hidden">
           <div className="border-b border-line px-4 py-2.5 text-xs font-semibold">

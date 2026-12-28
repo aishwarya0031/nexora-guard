@@ -10,14 +10,14 @@ const config: Config = {
   theme: {
     extend: {
       colors: {
-        bg: 'var(--bg)',
-        panel: 'var(--panel)',
-        line: 'var(--border)',
-        ink: 'var(--text)',
-        muted: 'var(--muted)',
-        allow: 'var(--allow)',
-        review: 'var(--review)',
-        block: 'var(--block)',
+        bg: 'rgb(var(--bg-rgb) / <alpha-value>)',
+        panel: 'rgb(var(--panel-rgb) / <alpha-value>)',
+        line: 'rgb(var(--border-rgb) / <alpha-value>)',
+        ink: 'rgb(var(--text-rgb) / <alpha-value>)',
+        muted: 'rgb(var(--muted-rgb) / <alpha-value>)',
+        allow: 'rgb(var(--allow-rgb) / <alpha-value>)',
+        review: 'rgb(var(--review-rgb) / <alpha-value>)',
+        block: 'rgb(var(--block-rgb) / <alpha-value>)',
       },
       fontFamily: {
         display: ['var(--font-display)'],

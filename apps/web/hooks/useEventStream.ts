@@ -17,19 +17,27 @@ const EVENT_TYPES = [
  * The browser sends the `ng_session` cookie and auto-reconnects with `Last-Event-ID`.
  */
 export function useEventStream(
-  onEvent: (type: string, data: StreamEventPayload) => void
+  onEvent: (type: string, data: StreamEventPayload) => void,
+  tenantKey?: string
 ): StreamStatus {
   const cb = useRef(onEvent);
   cb.current = onEvent;
   const [status, setStatus] = useState<StreamStatus>('connecting');
 
   useEffect(() => {
+    let cancelled = false;
+    setStatus('connecting');
     const es = new EventSource('/gw/v1/events', { withCredentials: true });
-    es.onopen = () => setStatus('live');
-    es.onerror = () => setStatus('reconnecting');
+    es.onopen = () => {
+      if (!cancelled) setStatus('live');
+    };
+    es.onerror = () => {
+      if (!cancelled) setStatus('reconnecting');
+    };
 
     EVENT_TYPES.forEach((eventType) => {
       es.addEventListener(eventType, (evt) => {
+        if (cancelled) return;
         try {
           const parsed = JSON.parse((evt as MessageEvent).data) as StreamEventPayload;
           cb.current(eventType, parsed);
@@ -40,9 +48,10 @@ export function useEventStream(
     });
 
     return () => {
+      cancelled = true;
       es.close();
     };
-  }, []);
+  }, [tenantKey]);
 
   return status;
 }
