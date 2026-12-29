@@ -76,24 +76,36 @@ export function MarketingHeader() {
             <Logo size={30} />
           </Link>
 
-          <nav aria-label="Primary" className="hidden items-center gap-6 text-sm text-muted md:flex">
-            {NAV_LINKS.map((link) => (
-              <Link key={link.href} href={link.href} className="hover:text-ink transition-colors">
-                {link.label}
-              </Link>
-            ))}
+          <nav aria-label="Primary" className="hidden items-center gap-1 text-sm md:flex">
+            {NAV_LINKS.map((link) => {
+              const active = pathname === link.href;
+              return (
+                <Link
+                  key={link.href}
+                  href={link.href}
+                  aria-current={active ? 'page' : undefined}
+                  className={`rounded-control px-3 py-1.5 transition-colors duration-[200ms] ease-checkpoint ${
+                    active
+                      ? 'bg-raised text-ink font-medium'
+                      : 'text-muted hover:text-ink hover:bg-panel'
+                  }`}
+                >
+                  {link.label}
+                </Link>
+              );
+            })}
           </nav>
 
-          <div className="flex items-center gap-2 sm:gap-3">
+          <div className="flex items-center gap-2 sm:gap-2.5">
             <Link
               href="/login"
-              className="hidden sm:inline-flex items-center justify-center rounded-md border border-line px-3 py-1.5 text-sm text-ink hover:border-muted/80"
+              className="hidden sm:inline-flex items-center justify-center rounded-control border border-line-control bg-panel px-3 py-1.5 text-sm text-ink transition-colors duration-[120ms] ease-checkpoint hover:bg-raised"
             >
               Sign in
             </Link>
             <Link
               href="/register"
-              className="hidden sm:inline-flex items-center justify-center rounded-md bg-allow px-3.5 py-1.5 text-sm font-semibold text-[#070B10] hover:bg-[#24c99c]"
+              className="hidden sm:inline-flex items-center justify-center rounded-control bg-ink px-3.5 py-1.5 text-sm font-semibold text-bg transition-[background-color,transform] duration-[120ms] ease-checkpoint hover:bg-ink/90 active:scale-[0.98]"
             >
               Get started
             </Link>
@@ -104,7 +116,7 @@ export function MarketingHeader() {
               aria-expanded={open}
               aria-controls="mobile-marketing-nav"
               onClick={() => setOpen((v) => !v)}
-              className="md:hidden inline-flex h-11 w-11 items-center justify-center rounded-md border border-line bg-panel text-ink hover:border-muted/80 focus:outline-none focus:ring-2 focus:ring-allow"
+              className="md:hidden inline-flex h-11 w-11 items-center justify-center rounded-control border border-line-control bg-panel text-ink hover:bg-raised"
             >
               {open ? <X className="h-5 w-5" aria-hidden="true" /> : <Menu className="h-5 w-5" aria-hidden="true" />}
             </button>
@@ -123,17 +135,17 @@ export function MarketingHeader() {
             role="dialog"
             aria-modal="true"
             aria-label="Mobile navigation"
-            className="ml-auto flex h-full w-full max-w-xs flex-col border-l border-line bg-panel p-5 shadow-2xl overflow-y-auto"
+            className="ml-auto flex h-full w-full max-w-xs flex-col border-l border-line bg-panel p-5 shadow-overlay overflow-y-auto"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between border-b border-line pb-4">
-              <Logo size={24} />
+            <div className="flex items-center justify-between border-b border-line-subtle pb-4">
+              <Logo size={26} />
               <button
                 ref={closeBtnRef}
                 type="button"
                 aria-label="Close navigation menu"
                 onClick={handleClose}
-                className="inline-flex h-11 w-11 items-center justify-center rounded-md border border-line text-ink hover:border-muted/80 focus:outline-none focus:ring-2 focus:ring-allow"
+                className="inline-flex h-11 w-11 items-center justify-center rounded-control border border-line-control text-ink hover:bg-raised"
               >
                 <X className="h-5 w-5" aria-hidden="true" />
               </button>
@@ -146,11 +158,12 @@ export function MarketingHeader() {
                   <Link
                     key={link.href}
                     href={link.href}
+                    aria-current={active ? 'page' : undefined}
                     onClick={() => setOpen(false)}
-                    className={`flex min-h-[44px] items-center rounded-md px-3 text-sm transition-colors ${
+                    className={`flex min-h-[44px] items-center rounded-control px-3 text-sm transition-colors ${
                       active
-                        ? 'bg-allow/10 text-allow border border-allow/30'
-                        : 'text-ink hover:bg-bg'
+                        ? 'bg-raised text-ink font-medium border border-line'
+                        : 'text-muted hover:text-ink hover:bg-bg'
                     }`}
                   >
                     {link.label}
@@ -159,18 +172,18 @@ export function MarketingHeader() {
               })}
             </nav>
 
-            <div className="mt-auto border-t border-line pt-4 flex flex-col gap-2.5">
+            <div className="mt-auto border-t border-line-subtle pt-4 flex flex-col gap-2.5">
               <Link
                 href="/login"
                 onClick={() => setOpen(false)}
-                className="flex min-h-[44px] items-center justify-center rounded-md border border-line px-4 text-sm text-ink hover:border-muted/80"
+                className="flex min-h-[44px] items-center justify-center rounded-control border border-line-control bg-bg px-4 text-sm text-ink hover:bg-raised"
               >
                 Sign in
               </Link>
               <Link
                 href="/register"
                 onClick={() => setOpen(false)}
-                className="flex min-h-[44px] items-center justify-center rounded-md bg-allow px-4 text-sm font-semibold text-[#070B10] hover:bg-[#24c99c]"
+                className="flex min-h-[44px] items-center justify-center rounded-control bg-ink px-4 text-sm font-semibold text-bg hover:bg-ink/90"
               >
                 Get started
               </Link>
