@@ -15,6 +15,8 @@ export interface DrawerProps {
   size?: 'sm' | 'md' | 'lg';
   footer?: React.ReactNode;
   className?: string;
+  bodyClassName?: string;
+  closeLabel?: string;
   children: React.ReactNode;
 }
 
@@ -27,6 +29,8 @@ export function Drawer({
   size = 'md',
   footer,
   className,
+  bodyClassName,
+  closeLabel = 'Close panel',
   children,
 }: DrawerProps) {
   const [mounted, setMounted] = useState(false);
@@ -89,7 +93,7 @@ export function Drawer({
           </div>
           <button
             type="button"
-            aria-label="Close panel"
+            aria-label={closeLabel}
             onClick={onClose}
             className="inline-flex h-11 w-11 -mr-2 -my-1.5 shrink-0 items-center justify-center rounded-control text-muted transition-colors hover:bg-raised hover:text-ink"
           >
@@ -97,7 +101,7 @@ export function Drawer({
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto p-5">{children}</div>
+        <div className={cn('flex-1 overflow-y-auto p-5', bodyClassName)}>{children}</div>
 
         {footer && (
           <div className="border-t border-line-subtle bg-panel px-5 py-3.5">{footer}</div>
