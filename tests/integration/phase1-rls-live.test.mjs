@@ -64,6 +64,7 @@ test('LIVE INFRA (PHASE 1): PostgreSQL FORCE RLS, tenant isolation, per-tenant a
       'upstream_tools',
       'audit_chain_heads',
       'audit_checkpoints',
+      'tenant_audit_verification_state',
     ];
     for (const tbl of tables) {
       const res = await pool.query(`SELECT * FROM ${tbl} LIMIT 5`);
@@ -225,6 +226,37 @@ test('LIVE INFRA (PHASE 1): PostgreSQL FORCE RLS, tenant isolation, per-tenant a
     // Ensure default tenant's pre-existing audit chain (if any) remained valid and unmixed
     const verifyDefault = await verifyAuditChainStreaming(auditStore, { tenantId: DEFAULT_TENANT_ID, batchSize: 500 });
     assert.equal(verifyDefault.valid, true, JSON.stringify(verifyDefault));
+
+    // Per-tenant verification state isolation & monotonic non-regression
+    const stateA = await auditStore.getVerificationState({ tenantId: tenantA.id });
+    const stateB = await auditStore.getVerificationState({ tenantId: tenantB.id });
+    const stateDefault = await auditStore.getVerificationState({ tenantId: DEFAULT_TENANT_ID });
+    assert.ok(stateA && stateB && stateDefault);
+    assert.equal(stateA.lastVerifiedSeq, verifyA.lastVerifiedSeq);
+    assert.equal(stateA.lastVerifiedHeadHash, verifyA.headHash);
+    assert.equal(stateB.lastVerifiedSeq, verifyB.lastVerifiedSeq);
+    assert.equal(stateB.lastVerifiedHeadHash, verifyB.headHash);
+    assert.ok(stateDefault.lastVerifiedSeq >= verifyDefault.lastVerifiedSeq);
+    if (stateDefault.lastVerifiedSeq === verifyDefault.lastVerifiedSeq) {
+      assert.equal(stateDefault.lastVerifiedHeadHash, verifyDefault.headHash);
+    }
+    assert.notEqual(stateDefault.lastVerifiedHeadHash, stateA.lastVerifiedHeadHash);
+    assert.notEqual(stateDefault.lastVerifiedHeadHash, stateB.lastVerifiedHeadHash);
+
+    // Lower sequence or conflicting hash at same sequence must not overwrite/regress state
+    await auditStore.recordVerificationState(1, 'f'.repeat(64), { tenantId: tenantA.id });
+    await auditStore.recordVerificationState(verifyA.lastVerifiedSeq, 'f'.repeat(64), { tenantId: tenantA.id });
+    const stateAAfterRegressionAttempt = await auditStore.getVerificationState({ tenantId: tenantA.id });
+    assert.equal(stateAAfterRegressionAttempt?.lastVerifiedSeq, verifyA.lastVerifiedSeq);
+    assert.equal(stateAAfterRegressionAttempt?.lastVerifiedHeadHash, verifyA.headHash);
+
+    // Re-verifying tenant B must not affect tenant A or default tenant verification state
+    await verifyAuditChainStreaming(auditStore, { tenantId: tenantB.id, batchSize: 10 });
+    const stateAAfterB = await auditStore.getVerificationState({ tenantId: tenantA.id });
+    const stateDefaultAfterB = await auditStore.getVerificationState({ tenantId: DEFAULT_TENANT_ID });
+    assert.equal(stateAAfterB?.lastVerifiedSeq, verifyA.lastVerifiedSeq);
+    assert.equal(stateAAfterB?.lastVerifiedHeadHash, verifyA.headHash);
+    assert.ok(stateDefaultAfterB && stateDefaultAfterB.lastVerifiedSeq >= stateDefault.lastVerifiedSeq);
   });
 
   // 4. Redis server-clock Lua sliding window (no app-server clock passed)
@@ -241,6 +273,8 @@ test('LIVE INFRA (PHASE 1): PostgreSQL FORCE RLS, tenant isolation, per-tenant a
     for (const sql of [
       'DELETE FROM audit_checkpoints',
       'TRUNCATE audit_checkpoints',
+      'DELETE FROM tenant_audit_verification_state',
+      'TRUNCATE tenant_audit_verification_state',
       'DELETE FROM audit_logs',
       'DELETE FROM session_events',
       'DROP TABLE tenants',

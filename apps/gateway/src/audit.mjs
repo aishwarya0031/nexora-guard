@@ -76,7 +76,8 @@ function mapPgAuditRow(row) {
 
 /**
  * Streams and verifies the PostgreSQL audit hash chain incrementally in bounded batches.
- * Persists `last_verified_seq` / `last_verified_head_hash` in `audit_verification_state` when present.
+ * Persists per-tenant `last_verified_seq` / `last_verified_head_hash` in
+ * `tenant_audit_verification_state` when present.
  * @param {PostgresAuditStore} store
  * @param {{ batchSize?: number; tenantId?: string }} [options]
  */
@@ -109,9 +110,9 @@ export async function verifyAuditChainStreaming(store, { batchSize = 500, tenant
     count += 1;
   }
 
-  // Best-effort persist verification checkpoint (table exists after migration 004).
+  // Best-effort persist per-tenant verification checkpoint (table exists after migration 010).
   if (typeof store.recordVerificationState === 'function') {
-    await store.recordVerificationState(lastSeq, expectedPrevHash).catch(() => {});
+    await store.recordVerificationState(lastSeq, expectedPrevHash, { tenantId }).catch(() => {});
   }
   return { valid: true, count, headHash: expectedPrevHash, lastVerifiedSeq: lastSeq };
 }
@@ -532,27 +533,48 @@ export class PostgresAuditStore {
   }
 
   /**
+   * Persists the latest verified audit chain checkpoint for a tenant.
+   * Updates are monotonic: older sequence numbers (or conflicting hashes at the same seq)
+   * never overwrite a newer verified checkpoint.
    * @param {number} lastSeq
    * @param {string} headHash
+   * @param {{ tenantId?: string }} [options]
    */
-  async recordVerificationState(lastSeq, headHash) {
-    await this.pool.query(
-      `INSERT INTO audit_verification_state (id, last_verified_seq, last_verified_head_hash, last_verified_at)
-       VALUES (1, $1, $2, NOW())
-       ON CONFLICT (id) DO UPDATE
-       SET last_verified_seq = EXCLUDED.last_verified_seq,
-           last_verified_head_hash = EXCLUDED.last_verified_head_hash,
-           last_verified_at = NOW()`,
-      [lastSeq, headHash]
-    );
+  async recordVerificationState(lastSeq, headHash, options = {}) {
+    const tenantId = assertValidTenantId(options.tenantId || DEFAULT_TENANT_ID);
+    await withTenant(this.pool, tenantId, async (client) => {
+      await client.query(
+        `INSERT INTO tenant_audit_verification_state (tenant_id, last_verified_seq, last_verified_head_hash, last_verified_at)
+         VALUES ($1, $2, $3, NOW())
+         ON CONFLICT (tenant_id) DO UPDATE
+         SET last_verified_seq = EXCLUDED.last_verified_seq,
+             last_verified_head_hash = EXCLUDED.last_verified_head_hash,
+             last_verified_at = NOW()
+         WHERE EXCLUDED.last_verified_seq > tenant_audit_verification_state.last_verified_seq
+            OR (
+              EXCLUDED.last_verified_seq = tenant_audit_verification_state.last_verified_seq
+              AND EXCLUDED.last_verified_head_hash = tenant_audit_verification_state.last_verified_head_hash
+            )`,
+        [tenantId, lastSeq, headHash]
+      );
+    });
   }
 
-  async getVerificationState() {
-    const res = await this.pool.query(
-      'SELECT last_verified_seq, last_verified_head_hash, last_verified_at FROM audit_verification_state WHERE id = 1'
-    );
-    if (res.rows.length === 0) return null;
-    const r = res.rows[0];
+  /**
+   * Returns the latest persisted verified audit chain checkpoint for a tenant.
+   * @param {{ tenantId?: string }} [options]
+   */
+  async getVerificationState(options = {}) {
+    const tenantId = assertValidTenantId(options.tenantId || DEFAULT_TENANT_ID);
+    const rows = await withTenant(this.pool, tenantId, async (client) => {
+      const res = await client.query(
+        'SELECT last_verified_seq, last_verified_head_hash, last_verified_at FROM tenant_audit_verification_state WHERE tenant_id = $1',
+        [tenantId]
+      );
+      return res.rows;
+    });
+    if (rows.length === 0) return null;
+    const r = rows[0];
     return {
       lastVerifiedSeq: Number(r.last_verified_seq || 0),
       lastVerifiedHeadHash: String(r.last_verified_head_hash || GENESIS_HASH),
