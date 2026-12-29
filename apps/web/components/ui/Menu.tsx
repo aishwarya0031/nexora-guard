@@ -18,13 +18,17 @@ export function Menu({
   triggerLabel = 'Open menu',
   trigger,
   align = 'right',
+  disabled = false,
   className,
+  triggerClassName,
 }: {
   items: MenuItem[];
   triggerLabel?: string;
   trigger?: React.ReactNode;
   align?: 'left' | 'right';
+  disabled?: boolean;
   className?: string;
+  triggerClassName?: string;
 }) {
   const [open, setOpen] = useState(false);
   const menuId = useId();
@@ -94,12 +98,18 @@ export function Menu({
       <button
         ref={triggerRef}
         type="button"
+        disabled={disabled}
         aria-haspopup="menu"
         aria-expanded={open}
         aria-controls={open ? menuId : undefined}
         aria-label={triggerLabel}
-        onClick={() => setOpen((v) => !v)}
-        className="inline-flex h-8 min-w-[2rem] items-center justify-center rounded-control border border-line-control bg-panel px-2 text-xs text-ink transition-colors hover:bg-raised"
+        onClick={() => {
+          if (!disabled) setOpen((v) => !v);
+        }}
+        className={cn(
+          'inline-flex h-8 min-w-[2rem] items-center justify-center rounded-control border border-line-control bg-panel px-2 text-xs text-ink transition-colors hover:bg-raised disabled:opacity-65 disabled:cursor-not-allowed disabled:hover:bg-panel',
+          triggerClassName
+        )}
       >
         {trigger ?? <MoreHorizontal className="h-4 w-4" aria-hidden="true" />}
       </button>
