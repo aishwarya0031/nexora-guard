@@ -1,3 +1,4 @@
+import { useId } from 'react';
 import { cn } from '@/lib/utils';
 
 interface LogoProps {
@@ -16,6 +17,8 @@ export function Logo({
   className,
 }: LogoProps) {
   const isMono = variant === 'mono';
+  const rawId = useId();
+  const gradId = `ng-logo-grad-${rawId.replace(/[^a-zA-Z0-9_-]/g, '')}`;
   const wordmarkColor = variant === 'light' ? 'text-[#0B1118]' : 'text-ink';
   const subColor = variant === 'light' ? 'text-[#0F8B6D]' : 'text-allow';
 
@@ -31,7 +34,7 @@ export function Logo({
       >
         {!isMono && (
           <defs>
-            <linearGradient id="ng-logo-grad" x1="0" y1="0" x2="0" y2="1">
+            <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
               <stop offset="0" stopColor="#16202B" />
               <stop offset="1" stopColor="#0B1118" />
             </linearGradient>
@@ -39,7 +42,7 @@ export function Logo({
         )}
         <path
           d="M32 3.5 57 12.5v18.2c0 14.6-10.3 25-25 30.8C17.3 55.7 7 45.3 7 30.7V12.5z"
-          fill={isMono ? 'none' : 'url(#ng-logo-grad)'}
+          fill={isMono ? 'none' : `url(#${gradId})`}
           stroke={isMono ? 'currentColor' : '#2B3A4A'}
           strokeWidth={isMono ? '3' : '2'}
         />
