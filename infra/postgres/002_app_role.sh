@@ -121,6 +121,10 @@ BEGIN
     REVOKE ALL ON TABLE audit_verification_state FROM PUBLIC, "${APP_USER}";
     GRANT SELECT, INSERT, UPDATE ON TABLE audit_verification_state TO "${APP_USER}";
   END IF;
+  IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'tenant_audit_verification_state') THEN
+    REVOKE ALL ON TABLE tenant_audit_verification_state FROM PUBLIC, "${APP_USER}";
+    GRANT SELECT, INSERT, UPDATE ON TABLE tenant_audit_verification_state TO "${APP_USER}";
+  END IF;
   IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'policy_versions') THEN
     REVOKE ALL ON TABLE policy_versions FROM PUBLIC, "${APP_USER}";
     GRANT SELECT, INSERT, UPDATE ON TABLE policy_versions TO "${APP_USER}";
