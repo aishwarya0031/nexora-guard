@@ -8,21 +8,21 @@ gsap.registerPlugin(ScrollTrigger);
 
 const STAGES = [
   {
-    step: '01',
+    step: 'STEP 01',
     title: 'Intercept',
-    tone: 'text-allow border-allow/40',
-    body: 'Every MCP tool call passes through the gateway — REST (/v1/tool-calls), remote Streamable HTTP (/mcp), or stdio proxy. Agent identity comes from HMAC-SHA256 API keys, never untrusted body metadata.',
+    tone: 'text-allow border-allow/40 bg-allow/10',
+    body: 'Every MCP tool call routes through the gateway — REST (/v1/tool-calls), remote Streamable HTTP (/mcp), or stdio proxy. Agent identity is derived from hashed API keys, never untrusted body metadata.',
   },
   {
-    step: '02',
+    step: 'STEP 02',
     title: 'Decide',
-    tone: 'text-review border-review/40',
-    body: 'Fail-closed policy rules evaluate (tenant, agent, server, tool). Reads proceed; mutating calls pause for single-use human approval bound to the exact argument hash; changed tool descriptions are blocked by tool pinning.',
+    tone: 'text-review border-review/40 bg-review/10',
+    body: 'Fail-closed policy rules evaluate tenant, agent, server, and tool. Reads proceed; mutating calls pause for single-use human approval bound to the exact argument hash; changed tool schemas are blocked by pinning.',
   },
   {
-    step: '03',
+    step: 'STEP 03',
     title: 'Prove',
-    tone: 'text-ink border-line',
+    tone: 'text-ink border-line bg-raised',
     body: 'Every decision is appended to a per-tenant SHA-256 hash chain stored in PostgreSQL with append-only triggers, least-privilege runtime DB access, and optional Ed25519 signed checkpoints.',
   },
 ];
@@ -44,12 +44,12 @@ export default function ScrollStory() {
       gsap.from('.story-link', {
         scaleX: 0,
         transformOrigin: 'left center',
-        stagger: 0.25,
-        duration: 0.6,
+        stagger: 0.2,
+        duration: 0.5,
         ease: 'power2.out',
         scrollTrigger: {
           trigger: container.current,
-          start: 'top 75%',
+          start: 'top 78%',
           once: true,
         },
       });
@@ -59,44 +59,45 @@ export default function ScrollStory() {
   }, []);
 
   return (
-    <section ref={container} className="mx-auto max-w-6xl px-6 py-20">
+    <section ref={container} className="mx-auto max-w-6xl px-4 py-16 sm:px-6 sm:py-24">
       <div className="mb-10 max-w-2xl">
-        <p className="font-mono text-xs uppercase tracking-[0.2em] text-allow">How it works</p>
-        <h2 className="mt-2 text-3xl font-bold tracking-tight text-ink sm:text-4xl">
+        <p className="font-mono text-xs uppercase tracking-[0.2em] text-muted">How it works</p>
+        <h2 className="mt-2 font-display text-3xl font-bold tracking-tight text-ink sm:text-4xl">
           Intercept. Decide. Prove.
         </h2>
       </div>
+
       <div className="grid gap-5 md:grid-cols-3">
         {STAGES.map((stage) => (
-          <div key={stage.step} className="rounded-xl border border-line bg-panel p-6">
-            <span className={`inline-block rounded-full border px-2.5 py-0.5 font-mono text-xs ${stage.tone}`}>
-              {stage.step} · {stage.title.toUpperCase()}
+          <div key={stage.step} className="rounded-card border border-line bg-panel p-6">
+            <span className={`inline-block rounded-full border px-2.5 py-0.5 font-mono text-[11px] ${stage.tone}`}>
+              {stage.step}
             </span>
-            <h3 className="mt-4 text-xl font-semibold text-ink">{stage.title}</h3>
+            <h3 className="mt-4 font-display text-xl font-semibold text-ink">{stage.title}</h3>
             <p className="mt-2 text-sm leading-relaxed text-muted">{stage.body}</p>
           </div>
         ))}
       </div>
 
-      {/* Animated hash chain visual for Prove */}
-      <div className="mt-8 rounded-xl border border-line bg-panel p-6">
-        <div className="mb-4 flex items-center justify-between text-xs font-mono text-muted">
-          <span>TAMPER-EVIDENT AUDIT HASH CHAIN (SHA-256)</span>
-          <span className="text-allow">verifyAuditChainStreaming() → valid: true</span>
+      {/* Clearly labeled illustrative hash-chain sample */}
+      <div className="mt-8 rounded-panel border border-line bg-panel p-5 sm:p-6">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-muted">
+          <span>SHA-256 AUDIT CHAIN · ILLUSTRATIVE SAMPLE</span>
+          <span className="text-allow">Example verification: valid = true</span>
         </div>
         <div className="flex flex-col items-stretch gap-3 md:flex-row md:items-center">
           {CHAIN_BLOCKS.map((blk, i) => (
             <div key={blk.seq} className="flex flex-1 items-center gap-3">
-              <div className="flex-1 rounded-lg border border-line bg-bg p-3 font-mono text-[11px]">
-                <div className="flex items-center justify-between">
-                  <span className="text-allow font-semibold">{blk.seq}</span>
-                  <span className="text-ink">{blk.tool}</span>
+              <div className="flex-1 rounded-card border border-line bg-bg p-3.5 font-mono text-[11px]">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-allow">{blk.seq}</span>
+                  <span className="text-ink truncate">{blk.tool}</span>
                 </div>
                 <div className="mt-1.5 text-muted">prev: {blk.prev}</div>
                 <div className="text-ink">hash: {blk.hash}</div>
               </div>
               {i < CHAIN_BLOCKS.length - 1 && (
-                <div className="story-link hidden h-0.5 w-8 shrink-0 bg-allow md:block" />
+                <div className="story-link hidden h-0.5 w-8 shrink-0 bg-allow md:block" aria-hidden="true" />
               )}
             </div>
           ))}

@@ -1,6 +1,7 @@
 'use client';
 
 import { useState } from 'react';
+import { CheckCircle2, Clock, ShieldAlert } from 'lucide-react';
 import { Badge, Button } from '@/components/ui/primitives';
 
 const SCENARIOS = [
@@ -8,80 +9,109 @@ const SCENARIOS = [
     id: 'lookup',
     label: 'crm.lookup_customer',
     decision: 'allowed' as const,
-    reason: 'Read-only CRM lookup matched explicit allow rule.',
-    audit: 'seq=109 · policy=crm-read-allow · redactions=0',
+    reason: 'Read-only CRM lookup matched an explicit tenant allow rule.',
+    audit: 'sample seq=109 · policy=crm-read-allow · redactions=0',
   },
   {
     id: 'email',
     label: 'email.send (hidden instruction)',
     decision: 'pending_approval' as const,
-    reason: 'State-changing tool requires single-use human approval bound to argsHash. (Scanner simulation: optional heuristic layer.)',
-    audit: 'seq=110 · approval=queued · reviewer=required',
+    reason:
+      'State-changing tool requires single-use human approval bound to argsHash — even if optional prompt-injection scanning is bypassed.',
+    audit: 'sample seq=110 · approval=queued · reviewer=required',
   },
   {
     id: 'delete',
     label: 'db.delete_customer',
     decision: 'denied' as const,
-    reason: 'Global deny floor blocks destructive customer deletion regardless of agent-specific rules.',
-    audit: 'seq=111 · decision=denied · upstream_called=false',
+    reason:
+      'Global deny floor blocks destructive customer deletion regardless of agent-specific allow rules.',
+    audit: 'sample seq=111 · decision=denied · upstream_called=false',
   },
 ];
 
 export default function AttackSimulator() {
   const [selected, setSelected] = useState(SCENARIOS[0]);
 
+  const tone =
+    selected.decision === 'allowed'
+      ? 'allow'
+      : selected.decision === 'pending_approval'
+        ? 'review'
+        : 'block';
+
+  const railClass =
+    tone === 'allow'
+      ? 'border-l-allow'
+      : tone === 'review'
+        ? 'border-l-review'
+        : 'border-l-block';
+
+  const VerdictIcon =
+    tone === 'allow' ? CheckCircle2 : tone === 'review' ? Clock : ShieldAlert;
+
   return (
-    <section className="mx-auto max-w-6xl px-6 py-16">
-      <div className="rounded-xl border border-line bg-panel p-6 sm:p-8">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
+    <section className="mx-auto max-w-6xl px-4 py-16 sm:px-6 sm:py-24">
+      <div className="rounded-panel border border-line bg-panel p-5 sm:p-8">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="max-w-2xl">
             <Badge tone="review">SIMULATION</Badge>
-            <h2 className="mt-2 text-2xl font-bold text-ink">Policy &amp; Approval Simulator</h2>
-            <p className="mt-1 text-sm text-muted">
-              Deterministic preview showing how permissions, approvals, and auditing stop risky calls — even when prompt-injection scanning is bypassed.
+            <h2 className="mt-3 font-display text-2xl font-bold tracking-tight text-ink sm:text-3xl">
+              Try the policy checkpoint
+            </h2>
+            <p className="mt-1.5 text-sm text-muted">
+              Illustrative preview of how deterministic permissions, approvals, and audit logging stop risky calls — even when prompt-injection scanning misses an instruction.
             </p>
           </div>
           <span className="font-mono text-xs text-muted">No real tool is executed</span>
         </div>
 
-        <div className="mt-6 flex flex-wrap gap-2">
-          {SCENARIOS.map((sc) => (
-            <Button
-              key={sc.id}
-              type="button"
-              size="sm"
-              variant={selected.id === sc.id ? 'primary' : 'secondary'}
-              onClick={() => setSelected(sc)}
-            >
-              {sc.label}
-            </Button>
-          ))}
+        <div className="mt-6 flex flex-wrap gap-2" role="group" aria-label="Simulation scenarios">
+          {SCENARIOS.map((sc) => {
+            const active = selected.id === sc.id;
+            return (
+              <Button
+                key={sc.id}
+                type="button"
+                size="sm"
+                aria-pressed={active}
+                variant={active ? 'primary' : 'secondary'}
+                className="min-h-[40px]"
+                onClick={() => setSelected(sc)}
+              >
+                {sc.label}
+              </Button>
+            );
+          })}
         </div>
 
-        <div className="mt-5 grid gap-4 rounded-lg border border-line bg-bg p-4 font-mono text-xs sm:grid-cols-3">
+        <div
+          key={selected.id}
+          aria-live="polite"
+          className={`mt-5 grid gap-4 rounded-card border border-line border-l-4 bg-bg p-4 sm:p-5 sm:grid-cols-3 transition-opacity duration-[200ms] ease-checkpoint ${railClass}`}
+        >
           <div>
-            <div className="text-muted">DECISION</div>
-            <div className="mt-1.5">
-              <Badge
-                tone={
-                  selected.decision === 'allowed'
-                    ? 'allow'
-                    : selected.decision === 'pending_approval'
-                      ? 'review'
-                      : 'block'
-                }
-              >
+            <div className="font-mono text-[11px] uppercase tracking-[0.1em] text-muted">
+              Verdict
+            </div>
+            <div className="mt-2">
+              <Badge tone={tone} className="gap-1.5">
+                <VerdictIcon className="h-3.5 w-3.5" aria-hidden="true" />
                 {selected.decision}
               </Badge>
             </div>
           </div>
           <div>
-            <div className="text-muted">REASON</div>
-            <p className="mt-1.5 font-body text-xs text-ink">{selected.reason}</p>
+            <div className="font-mono text-[11px] uppercase tracking-[0.1em] text-muted">
+              Reason
+            </div>
+            <p className="mt-2 text-xs leading-relaxed text-ink">{selected.reason}</p>
           </div>
           <div>
-            <div className="text-muted">AUDIT ENTRY</div>
-            <p className="mt-1.5 text-allow">{selected.audit}</p>
+            <div className="font-mono text-[11px] uppercase tracking-[0.1em] text-muted">
+              Receipt (illustrative)
+            </div>
+            <p className="mt-2 font-mono text-xs text-allow">{selected.audit}</p>
           </div>
         </div>
       </div>
