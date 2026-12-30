@@ -1,4 +1,5 @@
 import type { Metadata } from 'next';
+import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import {
   ShieldCheck,
@@ -12,7 +13,14 @@ import {
 } from 'lucide-react';
 import HeroGate from '@/components/marketing/HeroGate';
 import ScrollStory from '@/components/marketing/ScrollStory';
-import AttackSimulator from '@/components/marketing/AttackSimulator';
+
+const AttackSimulator = dynamic(() => import('@/components/marketing/AttackSimulator'), {
+  loading: () => (
+    <section className="mx-auto max-w-6xl px-4 py-16 sm:px-6" aria-hidden="true">
+      <div className="h-[340px] w-full animate-pulse rounded-panel border border-line bg-panel" />
+    </section>
+  ),
+});
 
 export const metadata: Metadata = {
   title: { absolute: 'NEXORA GUARD — Control what your AI agents can do.' },

@@ -1,18 +1,9 @@
 'use client';
 
 import React, { useMemo } from 'react';
+import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import { useQuery } from '@tanstack/react-query';
-import {
-  Bar,
-  BarChart,
-  CartesianGrid,
-  Cell,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from 'recharts';
 import {
   Activity,
   AlertTriangle,
@@ -31,6 +22,11 @@ import { PageHeader } from '@/components/ui/PageHeader';
 import { StatCard } from '@/components/ui/StatCard';
 import { useAppSession, type TimeRangeKey } from '@/components/app/AppContext';
 import { QueryError } from '@/components/app/QueryError';
+
+const DecisionChart = dynamic(() => import('@/components/app/DecisionChart'), {
+  ssr: false,
+  loading: () => <Skeleton className="h-48 w-full rounded-control" />,
+});
 
 const TIME_RANGE_LABEL: Record<TimeRangeKey, string> = {
   '15m': 'Last 15m',
@@ -301,7 +297,7 @@ export default function OverviewPage() {
       {/* Needs attention strip */}
       <section aria-label="Needs attention">
         {(metricsLoading || approvalsLoading) && !hasAttentionError ? (
-          <Skeleton className="h-14 w-full rounded-card" />
+          <Skeleton className="h-[52px] w-full rounded-card" />
         ) : attentionItems.length > 0 ? (
           <div
             className={cn(
@@ -367,10 +363,10 @@ export default function OverviewPage() {
       <section aria-label="Key metrics" className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         {metricsLoading && !metricsIsError ? (
           <>
-            <Skeleton className="h-28" />
-            <Skeleton className="h-28" />
-            <Skeleton className="h-28" />
-            <Skeleton className="h-28" />
+            <Skeleton className="h-[116px] w-full rounded-card" />
+            <Skeleton className="h-[116px] w-full rounded-card" />
+            <Skeleton className="h-[116px] w-full rounded-card" />
+            <Skeleton className="h-[116px] w-full rounded-card" />
           </>
         ) : metricsIsError ? (
           <div className="sm:col-span-2 lg:col-span-4">
@@ -488,7 +484,10 @@ export default function OverviewPage() {
               />
             </div>
           ) : metricsLoading ? (
-            <Skeleton className="h-64 w-full" />
+            <div className="space-y-4">
+              <Skeleton className="h-48 w-full rounded-control" />
+              <Skeleton className="h-28 w-full rounded-control" />
+            </div>
           ) : breakdownTotal === 0 ? (
             <EmptyState
               icon={<Activity className="h-4 w-4" />}
@@ -498,43 +497,7 @@ export default function OverviewPage() {
           ) : (
             <div className="space-y-4">
               <div className="h-48 w-full" aria-hidden="true">
-                <ResponsiveContainer width="100%" height="100%">
-                  <BarChart
-                    data={breakdownRows}
-                    layout="vertical"
-                    margin={{ top: 4, right: 20, left: 8, bottom: 0 }}
-                  >
-                    <CartesianGrid stroke="#1C2835" strokeDasharray="3 3" horizontal={false} />
-                    <XAxis
-                      type="number"
-                      stroke="#8FA3B5"
-                      tick={{ fontSize: 11 }}
-                      allowDecimals={false}
-                    />
-                    <YAxis
-                      type="category"
-                      dataKey="name"
-                      width={118}
-                      stroke="#8FA3B5"
-                      tick={{ fontSize: 11 }}
-                    />
-                    <Tooltip
-                      cursor={{ fill: 'rgba(19, 28, 38, 0.7)' }}
-                      contentStyle={{
-                        backgroundColor: '#0D141C',
-                        borderColor: '#56708A',
-                        borderRadius: '6px',
-                        fontSize: '12px',
-                        color: '#EAF2F8',
-                      }}
-                    />
-                    <Bar dataKey="value" radius={[0, 4, 4, 0]} minPointSize={3}>
-                      {breakdownRows.map((entry) => (
-                        <Cell key={entry.key} fill={entry.fill} />
-                      ))}
-                    </Bar>
-                  </BarChart>
-                </ResponsiveContainer>
+                <DecisionChart data={breakdownRows} />
               </div>
 
               <div className="overflow-x-auto border-t border-line-subtle pt-3">

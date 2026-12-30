@@ -5,6 +5,7 @@ import { createPortal } from 'react-dom';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { domAnimation, LazyMotion, m, MotionConfig } from 'framer-motion';
 import {
   Activity,
   Bot,
@@ -336,16 +337,24 @@ function SidebarNav({
                       }
                       title={compact ? (badgeText ? `${item.label} — ${badgeText}` : item.label) : undefined}
                       className={cn(
-                        'relative flex items-center rounded-control text-sm transition-colors duration-[120ms] ease-checkpoint',
+                        'relative isolate flex items-center rounded-control text-sm transition-colors duration-[120ms] ease-checkpoint',
                         compact
                           ? 'mx-auto h-11 w-11 justify-center'
                           : 'min-h-[44px] lg:min-h-[38px] justify-between px-3 py-2',
                         active
-                          ? 'bg-raised text-ink font-medium border border-line'
+                          ? 'text-ink font-medium'
                           : 'text-muted hover:bg-bg hover:text-ink border border-transparent'
                       )}
                     >
-                      <span className={cn('flex items-center', compact ? 'justify-center' : 'gap-2.5 min-w-0')}>
+                      {active && (
+                        <m.span
+                          layoutId={compact ? 'sidebar-active-rail' : 'sidebar-active-indicator'}
+                          transition={{ duration: 0.2, ease: [0.2, 0.8, 0.2, 1] }}
+                          aria-hidden="true"
+                          className="absolute inset-0 z-0 rounded-control border border-line bg-raised"
+                        />
+                      )}
+                      <span className={cn('relative z-10 flex items-center', compact ? 'justify-center' : 'gap-2.5 min-w-0')}>
                         <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
                         {!compact && <span className="truncate">{item.label}</span>}
                       </span>
@@ -353,12 +362,12 @@ function SidebarNav({
                         compact ? (
                           <span
                             aria-hidden="true"
-                            className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-review"
+                            className="absolute z-10 right-1.5 top-1.5 h-2 w-2 rounded-full bg-review"
                           />
                         ) : (
                           <span
                             aria-label={badgeText}
-                            className="rounded-full border border-review/40 bg-review/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-review"
+                            className="relative z-10 rounded-full border border-review/40 bg-review/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-review"
                           >
                             {pendingCount}
                           </span>
@@ -549,7 +558,9 @@ function ShellInner({ children }: { children: React.ReactNode }) {
   );
 
   return (
-    <div className="min-h-screen bg-bg text-ink flex">
+    <MotionConfig reducedMotion="user">
+      <LazyMotion features={domAnimation}>
+        <div className="min-h-screen bg-bg text-ink flex">
       <a
         href="#main-content"
         className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-[60] focus:rounded-control focus:bg-ink focus:px-4 focus:py-2 focus:text-sm focus:font-semibold focus:text-bg"
@@ -707,7 +718,9 @@ function ShellInner({ children }: { children: React.ReactNode }) {
           router.push(href);
         }}
       />
-    </div>
+      </div>
+    </LazyMotion>
+    </MotionConfig>
   );
 }
 

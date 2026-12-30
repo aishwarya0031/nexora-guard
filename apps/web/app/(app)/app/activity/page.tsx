@@ -1,8 +1,8 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Activity, X } from 'lucide-react';
+import { Activity, Pause, X } from 'lucide-react';
 import { api } from '@/lib/api';
 import type { AuditEntry } from '@/lib/types';
 import { cn, decisionTone, formatRelative, timeRangeToSince } from '@/lib/utils';
@@ -23,6 +23,11 @@ export default function ActivityPage() {
   const [decisionFilter, setDecisionFilter] = useState('');
   const [search, setSearch] = useState('');
   const [selectedEvent, setSelectedEvent] = useState<AuditEntry | null>(null);
+  const [isTableHovered, setIsTableHovered] = useState(false);
+  const [frozenEntries, setFrozenEntries] = useState<AuditEntry[] | null>(null);
+  const [newRowIds, setNewRowIds] = useState<Set<string>>(() => new Set());
+  const seenIdsRef = useRef<Set<string>>(new Set());
+  const hasLoadedOnceRef = useRef(false);
 
   const { data, isLoading, isError, error, refetch, isFetching } = useQuery({
     queryKey: ['audit', activeTenantId, 200, decisionFilter, timeRange],
@@ -35,9 +40,50 @@ export default function ActivityPage() {
     refetchInterval: 15_000,
   });
 
+  // Reset seen/frozen state cleanly on tenant or filter changes.
+  useEffect(() => {
+    setFrozenEntries(null);
+    setNewRowIds(new Set());
+    seenIdsRef.current = new Set();
+    hasLoadedOnceRef.current = false;
+  }, [activeTenantId, decisionFilter, timeRange]);
+
+  // Freeze table rows while hovering so incoming polls do not shift rows under the cursor.
+  useEffect(() => {
+    const incoming = data?.entries;
+    if (!incoming) return;
+    if (isTableHovered) {
+      setFrozenEntries((prev) => prev ?? incoming);
+      return;
+    }
+    setFrozenEntries(null);
+    if (!hasLoadedOnceRef.current) {
+      seenIdsRef.current = new Set(incoming.map((e) => e.id));
+      hasLoadedOnceRef.current = true;
+      return;
+    }
+    const arrived = incoming.filter((e) => !seenIdsRef.current.has(e.id)).map((e) => e.id);
+    if (arrived.length > 0) {
+      arrived.forEach((id) => seenIdsRef.current.add(id));
+      setNewRowIds(new Set(arrived));
+      const t = window.setTimeout(() => setNewRowIds(new Set()), 900);
+      return () => window.clearTimeout(t);
+    }
+  }, [data?.entries, isTableHovered]);
+
+  const effectiveEntries = useMemo(
+    () => frozenEntries ?? data?.entries ?? [],
+    [frozenEntries, data?.entries]
+  );
+  const pausedUpdateCount =
+    isTableHovered && frozenEntries && data?.entries
+      ? Math.max(0, data.entries.length - frozenEntries.length) +
+        data.entries.filter((e) => !frozenEntries.some((f) => f.id === e.id)).length
+      : 0;
+
   const rows = useMemo(() => {
     const q = search.trim().toLowerCase();
-    const list = data?.entries ?? [];
+    const list = effectiveEntries;
     if (!q) return list;
     return list.filter(
       (e) =>
@@ -46,7 +92,7 @@ export default function ActivityPage() {
         e.serverId?.toLowerCase().includes(q) ||
         e.sessionId?.toLowerCase().includes(q)
     );
-  }, [data, search]);
+  }, [effectiveEntries, search]);
 
   const hasFilters = Boolean(search.trim() || decisionFilter);
   const streamLabel =
@@ -141,7 +187,20 @@ export default function ActivityPage() {
         />
       ) : (
         <Card className="p-0 overflow-hidden">
-          <div className="overflow-x-auto max-h-[640px] overflow-y-auto">
+          {isTableHovered && pausedUpdateCount > 0 && (
+            <div
+              role="status"
+              className="flex items-center gap-2 border-b border-line-subtle bg-raised px-3 py-1.5 text-[11px] text-muted"
+            >
+              <Pause className="h-3 w-3 shrink-0 text-review" aria-hidden="true" />
+              <span>Updates paused while hovering — move cursor off table to apply new rows.</span>
+            </div>
+          )}
+          <div
+            className="overflow-x-auto max-h-[640px] overflow-y-auto"
+            onMouseEnter={() => setIsTableHovered(true)}
+            onMouseLeave={() => setIsTableHovered(false)}
+          >
             <table className="w-full text-xs">
               <thead className="sticky top-0 z-10 border-b border-line bg-panel text-muted">
                 <tr>
@@ -156,11 +215,20 @@ export default function ActivityPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-line-subtle">
-                {rows.map((e) => (
+                {rows.map((e) => {
+                  const isFresh = newRowIds.has(e.id);
+                  const tone = decisionTone(e.decision);
+                  return (
                   <tr
                     key={e.id}
                     onClick={() => setSelectedEvent(e)}
-                    className="cursor-pointer transition-colors hover:bg-raised/60"
+                    className={cn(
+                      'cursor-pointer transition-colors hover:bg-raised/60',
+                      isFresh && 'motion-safe:animate-row-enter',
+                      isFresh && tone === 'allow' && 'bg-allow/10',
+                      isFresh && tone === 'review' && 'bg-review/10',
+                      isFresh && tone === 'block' && 'bg-block/10'
+                    )}
                   >
                     <td className="px-3 py-2.5 font-mono text-muted whitespace-nowrap">
                       {formatRelative(e.timestamp)}
@@ -193,7 +261,8 @@ export default function ActivityPage() {
                       </button>
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>
