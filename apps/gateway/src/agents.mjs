@@ -222,23 +222,41 @@ export class InMemoryAgentRegistry {
     this.agents = new Map();
   }
 
-  /** @param {string} agentId */
-  async has(agentId) {
-    return this.agents.has(agentId);
+  /**
+   * @param {string} agentId
+   * @param {string | null | undefined} [tenantId]
+   */
+  _key(agentId, tenantId) {
+    return `${tenantId ?? '_default'}:${agentId}`;
+  }
+
+  /**
+   * @param {string} agentId
+   * @param {{ tenantId?: string }} [options]
+   */
+  async has(agentId, options = {}) {
+    return this.agents.has(this._key(agentId, options?.tenantId));
   }
 
   async hasAnyAgents() {
     return this.agents.size > 0;
   }
 
-  /** @param {string} agentId */
-  async get(agentId) {
-    const rec = this.agents.get(agentId);
+  /**
+   * @param {string} agentId
+   * @param {{ tenantId?: string }} [options]
+   */
+  async get(agentId, options = {}) {
+    const rec = this.agents.get(this._key(agentId, options?.tenantId));
     return rec ? toPublicAgent(rec, 'registry') : null;
   }
 
-  async list() {
-    return Array.from(this.agents.values())
+  /** @param {{ tenantId?: string }} [options] */
+  async list(options = {}) {
+    const prefix = options?.tenantId !== undefined ? `${options.tenantId ?? '_default'}:` : null;
+    return Array.from(this.agents.entries())
+      .filter(([k]) => (prefix ? k.startsWith(prefix) : true))
+      .map(([, rec]) => rec)
       .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt) || a.agentId.localeCompare(b.agentId))
       .map((rec) => toPublicAgent(rec, 'registry'));
   }
@@ -250,8 +268,9 @@ export class InMemoryAgentRegistry {
     const agentId = assertValidAgentId(input?.agentId);
     const displayName = sanitizeTextField(input?.displayName, 'displayName', 100, true);
     const description = sanitizeTextField(input?.description, 'description', 500, false);
+    const key = this._key(agentId, input?.tenantId);
 
-    if (this.agents.has(agentId)) {
+    if (this.agents.has(key)) {
       throw new RegistryError(`Agent '${agentId}' already exists`, 409, 'AGENT_EXISTS');
     }
 
@@ -269,17 +288,17 @@ export class InMemoryAgentRegistry {
       createdAt: now,
       updatedAt: now,
     };
-    this.agents.set(agentId, record);
+    this.agents.set(key, record);
     return { agent: toPublicAgent(record, 'registry'), token };
   }
 
   /**
    * @param {string} agentId
-   * @param {{ displayName?: string; description?: string }} patch
+   * @param {{ displayName?: string; description?: string; tenantId?: string }} patch
    */
   async update(agentId, patch) {
     const cleanId = assertValidAgentId(agentId);
-    const rec = this.agents.get(cleanId);
+    const rec = this.agents.get(this._key(cleanId, patch?.tenantId));
     if (!rec) throw new RegistryError(`Agent '${cleanId}' not found`, 404, 'AGENT_NOT_FOUND');
 
     if (patch?.displayName !== undefined) {
@@ -295,23 +314,27 @@ export class InMemoryAgentRegistry {
   /**
    * @param {string} agentId
    * @param {'active' | 'disabled'} status
+   * @param {{ tenantId?: string }} [options]
    */
-  async setStatus(agentId, status) {
+  async setStatus(agentId, status, options = {}) {
     const cleanId = assertValidAgentId(agentId);
     if (status !== 'active' && status !== 'disabled') {
       throw new RegistryError("status must be 'active' or 'disabled'", 400, 'INVALID_STATUS');
     }
-    const rec = this.agents.get(cleanId);
+    const rec = this.agents.get(this._key(cleanId, options?.tenantId));
     if (!rec) throw new RegistryError(`Agent '${cleanId}' not found`, 404, 'AGENT_NOT_FOUND');
     rec.status = status;
     rec.updatedAt = new Date().toISOString();
     return toPublicAgent(rec, 'registry');
   }
 
-  /** @param {string} agentId */
-  async rotateToken(agentId) {
+  /**
+   * @param {string} agentId
+   * @param {{ tenantId?: string }} [options]
+   */
+  async rotateToken(agentId, options = {}) {
     const cleanId = assertValidAgentId(agentId);
-    const rec = this.agents.get(cleanId);
+    const rec = this.agents.get(this._key(cleanId, options?.tenantId));
     if (!rec) throw new RegistryError(`Agent '${cleanId}' not found`, 404, 'AGENT_NOT_FOUND');
 
     const { token, tokenHash } = generateAgentCredential();
@@ -323,10 +346,13 @@ export class InMemoryAgentRegistry {
     return { agent: toPublicAgent(rec, 'registry'), token };
   }
 
-  /** @param {string} agentId */
-  async revokeToken(agentId) {
+  /**
+   * @param {string} agentId
+   * @param {{ tenantId?: string }} [options]
+   */
+  async revokeToken(agentId, options = {}) {
     const cleanId = assertValidAgentId(agentId);
-    const rec = this.agents.get(cleanId);
+    const rec = this.agents.get(this._key(cleanId, options?.tenantId));
     if (!rec) throw new RegistryError(`Agent '${cleanId}' not found`, 404, 'AGENT_NOT_FOUND');
 
     rec.tokenHash = null;

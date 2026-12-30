@@ -71,6 +71,12 @@ export function createMetricsRegistry(options = {}) {
     registers: [register],
   });
 
+  const auditCheckpointPersistFailuresTotal = new Counter({
+    name: 'ng_audit_checkpoint_persist_failures_total',
+    help: 'Total failures persisting per-tenant audit verification checkpoints',
+    registers: [register],
+  });
+
   return {
     register,
     toolCallsTotal,
@@ -81,5 +87,6 @@ export function createMetricsRegistry(options = {}) {
     dbPoolWaiting,
     redisErrorsTotal,
     rateLimitedTotal,
+    auditCheckpointPersistFailuresTotal,
   };
 }

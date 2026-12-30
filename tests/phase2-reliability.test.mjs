@@ -19,7 +19,8 @@ import {
   verifyCheckpointSignature,
 } from '../apps/gateway/src/audit-checkpoints.mjs';
 import { createSecretBox } from '../apps/gateway/src/secrets.mjs';
-import { InMemoryAuditStore } from '../apps/gateway/src/audit.mjs';
+import { InMemoryAuditStore, verifyAuditChainStreaming } from '../apps/gateway/src/audit.mjs';
+import { createMetricsRegistry } from '../apps/gateway/src/http/metrics.mjs';
 import { ApprovalInbox } from '../apps/gateway/src/approvals.mjs';
 import { PolicyEngine } from '../apps/gateway/src/policy.mjs';
 import { SecurityGateway } from '../apps/gateway/src/gateway.mjs';
@@ -454,4 +455,43 @@ test('gateway onApprovalEvent enqueues argument-free webhook payload and HTTP ch
   assert.doesNotMatch(pubKeys.body, /PRIVATE KEY/);
 
   await app.close();
+});
+
+test('verifyAuditChainStreaming logs and meters recordVerificationState failure without failing verification', async () => {
+  const logged = [];
+  const logger = {
+    error: (obj, msg) => logged.push({ obj, msg }),
+  };
+  const metrics = createMetricsRegistry();
+  const mockStore = {
+    pool: {
+      connect: async () => ({
+        query: async (sql) => {
+          if (sql.includes('FROM audit_logs')) return { rows: [] };
+          return { rows: [] };
+        },
+        release: () => {},
+      }),
+      query: async () => ({ rows: [] }),
+    },
+    recordVerificationState: async () => {
+      throw new Error('simulated checkpoint write failure');
+    },
+  };
+
+  const result = await verifyAuditChainStreaming(mockStore, {
+    tenantId: TENANT_B,
+    logger,
+    metrics,
+  });
+
+  assert.equal(result.valid, true);
+  assert.equal(result.count, 0);
+  assert.equal(logged.length, 1);
+  assert.equal(logged[0].msg, 'audit_checkpoint_persist_failed');
+  assert.equal(logged[0].obj.tenantId, TENANT_B);
+  assert.equal(logged[0].obj.err.message, 'simulated checkpoint write failure');
+
+  const scraped = await metrics.register.metrics();
+  assert.match(scraped, /ng_audit_checkpoint_persist_failures_total\s+1\b/);
 });

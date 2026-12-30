@@ -2,6 +2,20 @@
 
 All notable changes to **NEXORA GUARD** are documented in this file.
 
+## [Unreleased] — First-Run Fixes & Schema Guards (`fix/first-run-and-schema-guards`)
+
+### Fixed
+- **Onboarding persistent one-time key (`apps/web/app/(app)/app/onboarding/page.tsx`):** Moved the `createdToken` banner outside the step conditionals so it stays visible across steps 1–4 with a **Copy** button, injects the key into the step-4 `curl` snippet (falling back to `$AGENT_TOKEN` when absent), never stores it in `localStorage`/`sessionStorage`/URL, and clears state on unmount.
+- **`/register` slug regex (`apps/web/app/(auth)/register/page.tsx`):** Escaped the hyphen (`pattern="[a-z0-9][a-z0-9\-]{0,62}"`) so modern browsers compile it cleanly under the UnicodeSets (`v`) flag with zero console errors.
+- **Tenant-keyed `InMemoryAgentRegistry` (`apps/gateway/src/agents.mjs`):** Keyed in-memory records by `${tenantId ?? '_default'}:${agentId}` across `has`, `get`, `create`, `update`, `setStatus`, `rotateToken`, `revokeToken`, and `list` so multiple tenants can independently register and manage `'quickstart-agent'`.
+- **Audit checkpoint persistence observability (`apps/gateway/src/audit.mjs`, `http/metrics.mjs`, `http/routes/admin.mjs`):** Removed silent `.catch(() => {})` in `verifyAuditChainStreaming()`; failures now log via pino (`audit_checkpoint_persist_failed`) and increment `ng_audit_checkpoint_persist_failures_total` without breaking integrity verification.
+
+### Added
+- **Automated RLS schema guard (`tests/integration/schema-rls-guard.live.test.mjs`):** Fails if any `public` table with a `tenant_id` column lacks `ENABLE + FORCE ROW LEVEL SECURITY` outside the explicit documented pre-auth allowlist (`account_tokens`, `user_sessions`). Wired into `npm run test:live` and `.github/workflows/ci.yml`.
+- **Legacy checkpoint table hardening (`infra/migrations/011_revoke_legacy_audit_verification_state.js`, `infra/postgres/002_app_role.sh`):** Revoked `INSERT`/`UPDATE`/`DELETE`/`TRUNCATE` on legacy singleton `audit_verification_state` from `nexora_app` (table retained read-only for one release for rollback compatibility; `002_app_role.sh` grants `SELECT` only). Verified `42501` rejection in `schema-rls-guard.live.test.mjs`.
+- **Regression tests:** `apps/web/e2e/first-run.spec.ts` (`/register` pattern + zero console errors; onboarding `ngk_live_` banner on step 2 + Copy + step-4 `curl` snippet), `InMemoryAgentRegistry` cross-tenant isolation test (`tests/agents-and-policies.test.mjs`), and `verifyAuditChainStreaming` failure logging/metric test (`tests/phase2-reliability.test.mjs`).
+- **Documentation (`ARCHITECTURE.md`, `SECURITY_REVIEW.md`):** Documented the pre-auth RLS allowlist (`account_tokens`, `user_sessions`), global `policy_versions` reload limitation, and compensating controls for global tables (`tenants`, `users`).
+
 ## [Unreleased] — Phase 4 Launch (`phase4/launch`)
 
 ### Added

@@ -129,7 +129,7 @@ jobs:
           TEST_ADMIN_DATABASE_URL: postgres://nexora:ci_disposable_owner_password@127.0.0.1:5432/nexora
           TEST_REDIS_URL: redis://127.0.0.1:6379
           API_KEY_PEPPER: ci-disposable-pepper-value-32chars
-        run: node --test tests/integration/live-infra.test.mjs tests/integration/phase1-rls-live.test.mjs tests/integration/phase2-live.test.mjs tests/integration/phase2-reliability-live.test.mjs tests/integration/phase25-live.test.mjs tests/integration/phase25c-live.test.mjs tests/integration/phase4-billing-live.test.mjs
+        run: node --test tests/integration/live-infra.test.mjs tests/integration/phase1-rls-live.test.mjs tests/integration/phase2-live.test.mjs tests/integration/phase2-reliability-live.test.mjs tests/integration/phase25-live.test.mjs tests/integration/phase25c-live.test.mjs tests/integration/phase4-billing-live.test.mjs tests/integration/schema-rls-guard.live.test.mjs
 
   web:
     name: Next.js Web Typecheck, Lint & Build
