@@ -10,16 +10,38 @@ import '@fontsource/jetbrains-mono/500.css';
 import './globals.css';
 import { Providers } from '@/components/Providers';
 
+const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL ?? 'http://localhost:3000';
+const DEFAULT_TITLE = 'NEXORA GUARD — Control what your AI agents can do.';
+const DEFAULT_DESC =
+  'Deterministic MCP security gateway: fail-closed permissions, human approvals for risky actions, tool pinning, tenant isolation, and tamper-evident audit chains.';
+
 export const metadata: Metadata = {
-  metadataBase: new URL(process.env.NEXT_PUBLIC_SITE_URL ?? 'http://localhost:3000'),
-  title: 'NEXORA GUARD — Control what your AI agents can do.',
-  description:
-    'Deterministic MCP security gateway: fail-closed permissions, human approvals for risky actions, tool pinning, tenant isolation, and tamper-evident audit chains.',
+  metadataBase: new URL(SITE_URL),
+  title: {
+    default: DEFAULT_TITLE,
+    template: '%s — NEXORA GUARD',
+  },
+  description: DEFAULT_DESC,
   icons: { icon: '/favicon.svg' },
   openGraph: {
-    title: 'NEXORA GUARD',
-    description: 'Control what your AI agents can do.',
-    images: [{ url: '/og-image.svg', width: 1200, height: 630 }],
+    type: 'website',
+    siteName: 'NEXORA GUARD',
+    title: DEFAULT_TITLE,
+    description: DEFAULT_DESC,
+    images: [
+      {
+        url: '/og-image.png',
+        width: 1200,
+        height: 630,
+        alt: 'NEXORA GUARD — Control what your AI agents can do.',
+      },
+    ],
+  },
+  twitter: {
+    card: 'summary_large_image',
+    title: DEFAULT_TITLE,
+    description: DEFAULT_DESC,
+    images: ['/og-image.png'],
   },
 };
 

@@ -15,9 +15,17 @@ import ScrollStory from '@/components/marketing/ScrollStory';
 import AttackSimulator from '@/components/marketing/AttackSimulator';
 
 export const metadata: Metadata = {
-  title: 'NEXORA GUARD — Control what your AI agents can do.',
+  title: { absolute: 'NEXORA GUARD — Control what your AI agents can do.' },
   description:
     'Deterministic MCP security gateway: fail-closed permissions, human approvals for risky actions, tool pinning, tenant isolation, and tamper-evident audit chains.',
+  alternates: { canonical: '/' },
+  openGraph: {
+    title: 'NEXORA GUARD — Control what your AI agents can do.',
+    description:
+      'Deterministic MCP security gateway: fail-closed permissions, human approvals for risky actions, tool pinning, tenant isolation, and tamper-evident audit chains.',
+    url: '/',
+    images: [{ url: '/og-image.png', width: 1200, height: 630, alt: 'NEXORA GUARD — Control what your AI agents can do.' }],
+  },
 };
 
 const CONTROLS = [
