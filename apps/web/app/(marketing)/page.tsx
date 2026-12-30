@@ -25,12 +25,12 @@ const AttackSimulator = dynamic(() => import('@/components/marketing/AttackSimul
 export const metadata: Metadata = {
   title: { absolute: 'NEXORA GUARD — Control what your AI agents can do.' },
   description:
-    'Deterministic MCP security gateway: fail-closed permissions, human approvals for risky actions, tool pinning, tenant isolation, and tamper-evident audit chains.',
+    'Deterministic MCP security gateway: fail-closed permissions, human approvals for risky actions, tool pinning on remote /mcp, tenant isolation, and tamper-evident audit chains.',
   alternates: { canonical: '/' },
   openGraph: {
     title: 'NEXORA GUARD — Control what your AI agents can do.',
     description:
-      'Deterministic MCP security gateway: fail-closed permissions, human approvals for risky actions, tool pinning, tenant isolation, and tamper-evident audit chains.',
+      'Deterministic MCP security gateway: fail-closed permissions, human approvals for risky actions, tool pinning on remote /mcp, tenant isolation, and tamper-evident audit chains.',
     url: '/',
     images: [{ url: '/og-image.png', width: 1200, height: 630, alt: 'NEXORA GUARD — Control what your AI agents can do.' }],
   },
@@ -51,8 +51,8 @@ const CONTROLS = [
   },
   {
     icon: Fingerprint,
-    title: 'Tool Pinning',
-    desc: 'SHA-256 pinning detects mutated upstream MCP tool descriptions or schemas and blocks calls until admin review.',
+    title: 'Tool Pinning (remote /mcp)',
+    desc: 'SHA-256 pinning on the remote Streamable HTTP /mcp endpoint detects mutated tool descriptions or schemas and blocks calls until admin review. Not currently enforced on REST (/v1/tool-calls) or stdio proxy.',
     span: '',
   },
   {
@@ -120,7 +120,7 @@ export default function HomePage() {
               One hidden instruction shouldn&apos;t delete production data.
             </h2>
             <p className="mt-3 max-w-xl text-sm leading-relaxed text-muted">
-              Prompt-injection filters are probabilistic and miss realistic indirect attacks. When an agent holds credentials to your CRM, email, or database, deterministic enforcement — permissions, human approvals, tool pinning, and append-only audit logs — is the boundary that actually holds.
+              Prompt-injection filters are probabilistic and miss realistic indirect attacks. When an agent holds credentials to your CRM, email, or database, deterministic enforcement — permissions, human approvals, remote /mcp tool pinning, and append-only audit logs — is the boundary that actually holds.
             </p>
           </div>
           <div className="rounded-card border border-block/40 bg-bg p-5 font-mono text-xs">
@@ -180,7 +180,7 @@ export default function HomePage() {
                 Heuristic injection scanning is not a silver bullet
               </h2>
               <p className="mt-2 text-sm leading-relaxed text-muted">
-                On the unseen external <code className="font-mono text-xs text-ink">microsoft/BIPIA</code> (MIT) benchmark, our default heuristic regex scanner detected <strong className="text-ink">0 / 75</strong> attacks (<strong className="text-ink">0 / 150</strong> benign false positives). That is why NEXORA GUARD relies on deterministic policy, human approvals, and tool pinning first.
+                On the unseen external <code className="font-mono text-xs text-ink">microsoft/BIPIA</code> (MIT) benchmark, our default heuristic regex scanner detected <strong className="text-ink">0 / 75</strong> attacks (<strong className="text-ink">0 / 150</strong> benign false positives). That is why NEXORA GUARD relies on deterministic policy, human approvals, and remote /mcp tool pinning first.
               </p>
             </div>
             <Link

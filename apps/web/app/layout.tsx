@@ -13,7 +13,7 @@ import { Providers } from '@/components/Providers';
 const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL ?? 'http://localhost:3000';
 const DEFAULT_TITLE = 'NEXORA GUARD — Control what your AI agents can do.';
 const DEFAULT_DESC =
-  'Deterministic MCP security gateway: fail-closed permissions, human approvals for risky actions, tool pinning, tenant isolation, and tamper-evident audit chains.';
+  'Deterministic MCP security gateway: fail-closed permissions, human approvals for risky actions, tool pinning on remote /mcp, tenant isolation, and tamper-evident audit chains.';
 
 export const metadata: Metadata = {
   metadataBase: new URL(SITE_URL),

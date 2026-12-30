@@ -21,7 +21,7 @@ export default function MarketingLayout({ children }: { children: React.ReactNod
             <div className="space-y-3">
               <Logo size={28} />
               <p className="max-w-xs text-xs leading-relaxed text-muted">
-                Deterministic MCP security gateway. Control what your AI agents can do with fail-closed policy, human approvals, tool pinning, and append-only audit chains.
+                Deterministic MCP security gateway. Control what your AI agents can do with fail-closed policy, human approvals, tool pinning on remote /mcp, and append-only audit chains.
               </p>
             </div>
 

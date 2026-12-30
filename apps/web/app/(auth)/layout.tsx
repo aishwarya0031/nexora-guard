@@ -32,7 +32,7 @@ export default function AuthLayout({ children }: { children: React.ReactNode }) 
         <div className="w-full max-w-md">{children}</div>
       </main>
       <footer className="border-t border-line/60 px-6 py-4 text-center text-[11px] text-muted">
-        HttpOnly session cookies · CSRF-protected mutations · Deterministic gateway policies
+        Secure workspace access for your team
       </footer>
     </div>
   );

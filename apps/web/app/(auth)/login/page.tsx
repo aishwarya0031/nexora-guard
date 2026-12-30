@@ -60,7 +60,7 @@ function LoginForm() {
           Sign in to NEXORA GUARD
         </h1>
         <p className="mt-1.5 text-sm text-muted">
-          Uses an HttpOnly session cookie with CSRF protection. No tokens are stored in browser scripts.
+          Sign in to manage your workspace, review approvals, and monitor agent activity.
         </p>
       </div>
 

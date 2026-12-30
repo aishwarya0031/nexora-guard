@@ -26,12 +26,12 @@ const AttackSimulator = dynamic(() => import('@/components/marketing/AttackSimul
 export const metadata: Metadata = {
   title: 'How It Works',
   description:
-    'One deterministic pipeline for every MCP tool call: authentication, fail-closed policy, tool pinning, single-use approvals, redaction, and tamper-evident audit chains.',
+    'Real execution pipeline for every tool call: authentication, policy lookup, rate limit, deny, argument guardrail, approval, execute, output guardrails, and audit. Tool pinning runs on remote /mcp only.',
   alternates: { canonical: '/how-it-works' },
   openGraph: {
     title: 'How NEXORA GUARD Works',
     description:
-      'Deterministic policy, tool pinning, human approvals, and append-only audit chains for MCP tool calls.',
+      'Deterministic policy, rate limits, guardrails, human approvals, and append-only audit chains — plus tool pinning on remote /mcp.',
     url: '/how-it-works',
     images: [{ url: '/og-image.png', width: 1200, height: 630, alt: 'NEXORA GUARD pipeline' }],
   },
@@ -40,38 +40,56 @@ export const metadata: Metadata = {
 const PIPELINE_STEPS = [
   {
     step: '01',
-    title: 'Agent Auth',
-    detail: 'Scoped ngk_live_ API key mapped to a single tenant.',
+    title: 'Authentication',
+    detail: 'Verifies agent API key and derives tenant and agent ID.',
     tone: 'text-ink border-line',
   },
   {
     step: '02',
-    title: 'Tenant Isolation',
-    detail: 'PostgreSQL FORCE RLS scopes every read and write.',
-    tone: 'text-ink border-line',
-  },
-  {
-    step: '03',
-    title: 'Policy Gate',
-    detail: 'Default-deny rules and non-overridable global floors.',
+    title: 'Policy Lookup',
+    detail: 'Evaluates tenant rules, global floors, limits, and flags.',
     tone: 'text-allow border-allow/40',
   },
   {
-    step: '04',
-    title: 'Tool Pinning',
-    detail: 'Compares live description and schema hashes to pins.',
+    step: '03',
+    title: 'Rate Limit',
+    detail: 'Checks tenant-scoped per-agent, server, and tool quota.',
     tone: 'text-review border-review/40',
+  },
+  {
+    step: '04',
+    title: 'Deny',
+    detail: 'Blocks calls matching an explicit deny or default-deny.',
+    tone: 'text-block border-block/40',
   },
   {
     step: '05',
-    title: 'Approval & Scan',
-    detail: 'Single-use argsHash sign-off plus optional redaction.',
-    tone: 'text-review border-review/40',
+    title: 'Argument Guardrail',
+    detail: 'Blocks critical injection patterns detected in arguments.',
+    tone: 'text-block border-block/40',
   },
   {
     step: '06',
-    title: 'Audit Receipt',
-    detail: 'Redacted record appended to SHA-256 chain & checkpoint.',
+    title: 'Approval',
+    detail: 'Queues or consumes a single-use argsHash-bound sign-off.',
+    tone: 'text-review border-review/40',
+  },
+  {
+    step: '07',
+    title: 'Execute',
+    detail: 'Calls upstream tool with a single-call authorization ticket.',
+    tone: 'text-ink border-line',
+  },
+  {
+    step: '08',
+    title: 'Output Guardrails',
+    detail: 'Scans output for injection/quarantine and redacts secrets.',
+    tone: 'text-review border-review/40',
+  },
+  {
+    step: '09',
+    title: 'Audit',
+    detail: 'Appends redacted record to SHA-256 chain and trace.',
     tone: 'text-allow border-allow/40',
   },
 ];
@@ -104,13 +122,13 @@ const CONTROL_SECTIONS = [
   {
     id: 'pinning',
     icon: GitCompare,
-    title: 'Tool Description & Schema Pinning',
+    title: 'Tool Pinning (remote /mcp only)',
     summary:
-      'Defends against tool rug-pulls where an upstream MCP server silently changes a tool description or parameter schema after initial approval.',
+      'Enforced strictly in the remote Streamable HTTP /mcp endpoint before entering the core tool-call pipeline. REST (/v1/tool-calls) and stdio proxy do not currently enforce tool pinning.',
     points: [
       'Stores pinned hashes and approved descriptions per tenant tool',
+      'Runs after authentication and before policy lookup on POST /mcp',
       'Flags drift as needs_review until a reviewer compares old vs. new text',
-      'Blocks unapproved mutations before reaching the model or upstream',
     ],
   },
   {
@@ -172,13 +190,17 @@ export default function HowItWorksPage() {
           <div className="rounded-panel border border-line bg-panel p-5 sm:p-6">
             <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
               <h2 className="font-display text-sm font-semibold text-ink">
-                Deterministic request pipeline
+                Core request pipeline
               </h2>
               <span className="font-mono text-[11px] text-muted">
-                Every call evaluated in order
+                Executed in exact code order
               </span>
             </div>
-            <ol className="grid gap-3 sm:grid-cols-2 lg:grid-cols-6">
+            <div className="mb-4 rounded-card border border-review/40 bg-review/10 px-3.5 py-2.5 text-xs text-ink">
+              <span className="font-semibold text-review">Remote /mcp only:</span>{' '}
+              On <code className="font-mono text-[11px]">POST /mcp</code>, tool pinning runs after Authentication (step 01) and before Policy Lookup (step 02) to block drifted tool descriptions or schemas. It is not enforced on REST (<code className="font-mono text-[11px]">/v1/tool-calls</code>) or the stdio proxy.
+            </div>
+            <ol className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
               {PIPELINE_STEPS.map((item, idx) => (
                 <li
                   key={item.step}
