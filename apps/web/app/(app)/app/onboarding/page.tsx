@@ -27,6 +27,9 @@ export default function OnboardingPage() {
     if (typeof window !== 'undefined') {
       setGatewayOrigin(`${window.location.origin}/gw`);
     }
+    return () => {
+      setCreatedToken(null);
+    };
   }, []);
 
   const { data: templatesData } = useQuery({
@@ -120,7 +123,7 @@ export default function OnboardingPage() {
   });
 
   const curlSnippet = `curl -sS -X POST ${gatewayOrigin}/mcp/call \\
-  -H "Authorization: Bearer \${AGENT_TOKEN}" \\
+  -H "Authorization: Bearer ${createdToken ?? '$AGENT_TOKEN'}" \\
   -H "Content-Type: application/json" \\
   -d '{"sessionId":"onboarding-1","serverId":"${serverId || 'notes'}","toolName":"search","args":{"query":"hello"}}'`;
 
@@ -161,6 +164,35 @@ export default function OnboardingPage() {
         ))}
       </div>
 
+      {createdToken && (
+        <div
+          role="region"
+          aria-label="One-time agent API key"
+          className="rounded-md border border-review/40 bg-review/10 p-4 text-xs space-y-2"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="font-semibold text-review">
+              One-time agent API key — save this now (shown only once, cleared when you leave this page)
+            </div>
+            <button
+              type="button"
+              onClick={() =>
+                navigator.clipboard
+                  .writeText(createdToken)
+                  .then(() => pushToast('Copied agent token', 'allow'))
+                  .catch(() => pushToast('Copy failed — select and copy manually', 'block'))
+              }
+              className="inline-flex items-center gap-1.5 rounded border border-review/40 bg-panel px-2.5 py-1 text-xs font-medium text-ink hover:bg-raised"
+              aria-label="Copy agent token"
+            >
+              <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+              Copy
+            </button>
+          </div>
+          <code className="block font-mono break-all text-ink select-all">{createdToken}</code>
+        </div>
+      )}
+
       {step === 1 && (
         <Card className="space-y-4">
           <h2 className="text-sm font-semibold">Step 1: Register an agent identity</h2>
@@ -171,12 +203,6 @@ export default function OnboardingPage() {
               Create agent
             </Button>
           </div>
-          {createdToken && (
-            <div className="rounded-md border border-review/40 bg-review/10 p-3 text-xs space-y-1">
-              <div className="font-semibold text-review">Save this token once:</div>
-              <code className="block font-mono break-all text-ink">{createdToken}</code>
-            </div>
-          )}
         </Card>
       )}
 

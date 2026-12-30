@@ -140,7 +140,7 @@ export default function RegisterPage() {
           <Input
             id="reg-slug"
             required
-            pattern="[a-z0-9][a-z0-9-]{0,62}"
+            pattern="[a-z0-9][a-z0-9\-]{0,62}"
             value={orgSlug}
             onChange={(e) => {
               setSlugTouched(true);

@@ -118,8 +118,9 @@ BEGIN
       ON TABLE policy_rules TO "${APP_USER}";
   END IF;
   IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'audit_verification_state') THEN
+    -- Legacy singleton kept read-only for one-release rollback compatibility (Migration 011).
     REVOKE ALL ON TABLE audit_verification_state FROM PUBLIC, "${APP_USER}";
-    GRANT SELECT, INSERT, UPDATE ON TABLE audit_verification_state TO "${APP_USER}";
+    GRANT SELECT ON TABLE audit_verification_state TO "${APP_USER}";
   END IF;
   IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'tenant_audit_verification_state') THEN
     REVOKE ALL ON TABLE tenant_audit_verification_state FROM PUBLIC, "${APP_USER}";

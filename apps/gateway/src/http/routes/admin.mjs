@@ -56,6 +56,7 @@ export async function registerAdminRoutes(app, ctx) {
     checkpointSigner,
     eventBroker,
     backends,
+    metrics,
   } = ctx;
 
   const syncDynamicPolicies = async (actorId) => {
@@ -558,7 +559,7 @@ export async function registerAdminRoutes(app, ctx) {
     const tenantId = admin.tenantId || DEFAULT_TENANT_ID;
     const result =
       typeof auditStore.iterate === 'function' && auditStore.pool
-        ? await verifyAuditChainStreaming(auditStore, { tenantId })
+        ? await verifyAuditChainStreaming(auditStore, { tenantId, logger: req.log, metrics })
         : verifyAuditChain(await auditStore.allOrdered({ tenantId }));
 
     if (checkpointStore && checkpointSigner) {

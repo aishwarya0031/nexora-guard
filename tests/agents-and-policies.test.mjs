@@ -12,6 +12,7 @@ import { SessionRecorder } from '../apps/gateway/src/replay.mjs';
 import { SecurityGateway } from '../apps/gateway/src/gateway.mjs';
 import { createGatewayServer } from '../apps/gateway/src/server.mjs';
 import { InMemoryAgentRegistry, PostgresAgentRegistry } from '../apps/gateway/src/agents.mjs';
+import { DEFAULT_TENANT_ID } from '../apps/gateway/src/tenant-db.mjs';
 import { InMemoryPolicyStore, PostgresPolicyStore } from '../apps/gateway/src/policy-store.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -130,7 +131,7 @@ test('Multiple independent agents: register, hashed-only storage, rotate, disabl
   assert.equal(dup.status, 409);
 
   // Stored internal record holds SHA-256 hash only (never plaintext)
-  const storedAlpha = agentRegistry.agents.get('alpha-agent');
+  const storedAlpha = agentRegistry.agents.get(`${DEFAULT_TENANT_ID}:alpha-agent`);
   assert.equal(storedAlpha.tokenHash, hashToken(alphaBody.token));
   assert.notEqual(storedAlpha.tokenHash, alphaBody.token);
 
@@ -632,4 +633,45 @@ test('PostgresAgentRegistry & PostgresPolicyStore contracts: hashes only, 23505-
   const revoked = await pStore.revoke(rule.id, 'alice');
   assert.equal(revoked.enabled, false);
   assert.equal(queries.some((q) => /^\s*DELETE\b/i.test(q.sql)), false);
+});
+
+test('InMemoryAgentRegistry isolates same agentId across tenants for has/get/create/update/list/rotate/authenticate', async () => {
+  const reg = new InMemoryAgentRegistry();
+  const tenantA = '11111111-1111-4111-8111-111111111111';
+  const tenantB = '22222222-2222-4222-8222-222222222222';
+
+  const a = await reg.create({ tenantId: tenantA, agentId: 'quickstart-agent', displayName: 'Tenant A Quickstart' });
+  const b = await reg.create({ tenantId: tenantB, agentId: 'quickstart-agent', displayName: 'Tenant B Quickstart' });
+  assert.notEqual(a.token, b.token);
+
+  assert.equal(await reg.has('quickstart-agent', { tenantId: tenantA }), true);
+  assert.equal(await reg.has('quickstart-agent', { tenantId: tenantB }), true);
+  assert.equal(await reg.has('quickstart-agent', { tenantId: '33333333-3333-4333-8333-333333333333' }), false);
+
+  assert.equal((await reg.get('quickstart-agent', { tenantId: tenantA }))?.displayName, 'Tenant A Quickstart');
+  assert.equal((await reg.get('quickstart-agent', { tenantId: tenantB }))?.displayName, 'Tenant B Quickstart');
+  assert.equal(await reg.get('quickstart-agent', { tenantId: '33333333-3333-4333-8333-333333333333' }), null);
+
+  assert.equal((await reg.list({ tenantId: tenantA })).length, 1);
+  assert.equal((await reg.list({ tenantId: tenantB })).length, 1);
+
+  await reg.update('quickstart-agent', { tenantId: tenantA, displayName: 'Tenant A Updated' });
+  assert.equal((await reg.get('quickstart-agent', { tenantId: tenantA }))?.displayName, 'Tenant A Updated');
+  assert.equal((await reg.get('quickstart-agent', { tenantId: tenantB }))?.displayName, 'Tenant B Quickstart');
+
+  // Tenant B cannot rotate a nonexistent tenant C agent, and rotating tenant A must not invalidate tenant B
+  await assert.rejects(
+    () => reg.rotateToken('quickstart-agent', { tenantId: '33333333-3333-4333-8333-333333333333' }),
+    (err) => err.statusCode === 404
+  );
+  const rotatedA = await reg.rotateToken('quickstart-agent', { tenantId: tenantA });
+  assert.equal(await reg.authenticateToken(a.token), null);
+  assert.equal((await reg.authenticateToken(rotatedA.token))?.tenantId, tenantA);
+  assert.equal((await reg.authenticateToken(b.token))?.tenantId, tenantB);
+
+  // Also works with omitted tenantId (_default namespace) without colliding with tenant A/B
+  const d = await reg.create({ agentId: 'quickstart-agent', displayName: 'Default Keyspace' });
+  assert.equal((await reg.get('quickstart-agent'))?.displayName, 'Default Keyspace');
+  assert.equal((await reg.list({ tenantId: tenantA })).length, 1);
+  assert.ok(await reg.authenticateToken(d.token));
 });

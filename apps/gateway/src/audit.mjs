@@ -3,8 +3,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { sha256Canonical } from './policy.mjs';
 import { DEFAULT_TENANT_ID, assertValidTenantId, withTenant } from './tenant-db.mjs';
+import { createLogger } from './http/logger.mjs';
 
 const GENESIS_HASH = '0'.repeat(64);
+const defaultAuditLogger = createLogger();
 
 /**
  * Computes the tamper-evident SHA-256 chain hash for an audit record.
@@ -78,10 +80,15 @@ function mapPgAuditRow(row) {
  * Streams and verifies the PostgreSQL audit hash chain incrementally in bounded batches.
  * Persists per-tenant `last_verified_seq` / `last_verified_head_hash` in
  * `tenant_audit_verification_state` when present.
+ * Persistence failures are logged and metered (`ng_audit_checkpoint_persist_failures_total`)
+ * without failing the integrity verification result.
  * @param {PostgresAuditStore} store
- * @param {{ batchSize?: number; tenantId?: string }} [options]
+ * @param {{ batchSize?: number; tenantId?: string; logger?: { error?: (obj: object, msg?: string) => void } | null; metrics?: { auditCheckpointPersistFailuresTotal?: { inc: () => void } } | null }} [options]
  */
-export async function verifyAuditChainStreaming(store, { batchSize = 500, tenantId = DEFAULT_TENANT_ID } = {}) {
+export async function verifyAuditChainStreaming(
+  store,
+  { batchSize = 500, tenantId = DEFAULT_TENANT_ID, logger = null, metrics = null } = {}
+) {
   let expectedPrevHash = GENESIS_HASH;
   let count = 0;
   let lastSeq = 0;
@@ -112,7 +119,22 @@ export async function verifyAuditChainStreaming(store, { batchSize = 500, tenant
 
   // Best-effort persist per-tenant verification checkpoint (table exists after migration 010).
   if (typeof store.recordVerificationState === 'function') {
-    await store.recordVerificationState(lastSeq, expectedPrevHash, { tenantId }).catch(() => {});
+    try {
+      await store.recordVerificationState(lastSeq, expectedPrevHash, { tenantId });
+    } catch (err) {
+      const activeLogger = logger || defaultAuditLogger;
+      if (activeLogger && typeof activeLogger.error === 'function') {
+        activeLogger.error(
+          {
+            err: err instanceof Error ? { name: err.name, message: err.message } : { message: String(err) },
+            tenantId,
+            lastSeq,
+          },
+          'audit_checkpoint_persist_failed'
+        );
+      }
+      metrics?.auditCheckpointPersistFailuresTotal?.inc?.();
+    }
   }
   return { valid: true, count, headHash: expectedPrevHash, lastVerifiedSeq: lastSeq };
 }

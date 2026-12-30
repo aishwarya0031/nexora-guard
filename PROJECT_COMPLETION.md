@@ -1,8 +1,8 @@
 # NEXORA GUARD — Project Completion Tracker
 
 **Repository:** https://github.com/aishwarya0031/nexora-guard
-**Last Updated:** 2026-12-27
-**Release Target:** `v1.0.0` + Phases 0–2 merged (`ba48294`) & live Docker stack upgraded safely (external cloud provisioning, OIDC/SSO, signing/webhook workers, and independent pentest remain pending)
+**Last Updated:** 2026-12-30
+**Release Target:** `main` @ `a8fd7bd` (PR #18 & PR #19 merged; `fix/first-run-and-schema-guards` ready for PR; external cloud provisioning, OIDC/SSO, and independent pentest remain pending)
 
 ## Milestone Checklist
 
@@ -29,6 +29,8 @@
 | Phase 2.5c — Auth Polish (PR #8) | **DONE (merged `9cdc53f`)** | Dummy `scrypt2` timing equalization + hashed-email throttle keys (identical `401`/`423`/`403`), global per-account ceiling (`LOGIN_ACCOUNT_CEILING=20`/hr) triggering email/CAPTCHA challenge, atomic Redis Lua `INCR+EXPIRE` throttle (`50` parallel failures = exact `50` live on Redis 7) |
 | Phase 3 — Brand & Next.js Web (PR #9) | **DONE (merged `6194c41`)** | `brand/` SVG kit, `apps/web` (`next@15.5.31`, `@fontsource`, `0` prod audit vulns, `apps/web/Dockerfile` verified `uid=1001(nextjs)` & healthy) |
 | Phase 3.5 — Validation & UX Hardening (PR #10) | **DONE (merged `fa07f6b`)** | Tenant-scoped metrics, default-deny for non-default tenants, `008_list_tenants_for_user.js`, cross-tab `ng_csrf` cookie, webhook delivery UI polling, axe `0` violations across `22/22` routes; `94/94` unit + `21/21` live PG16/Redis7 tests |
+| PR #19 — Tenant Audit Verification State | **DONE (merged `a8fd7bd`)** | Migration `010_tenant_audit_verification_state.js` (`FORCE RLS`, monotonic conflict guard), `audit.mjs` per-tenant checkpoint read/write, regression tests in `phase1-rls-live.test.mjs` |
+| First-Run Fixes & Schema Guards (`fix/first-run-and-schema-guards`) | **IN PROGRESS (PR ready)** | Persistent onboarding `ngk_live_` banner + Copy + step-4 curl + unmount clear, `/register` `\-` slug pattern, tenant-keyed `InMemoryAgentRegistry`, logged/metered checkpoint persist failures (`ng_audit_checkpoint_persist_failures_total`), `schema-rls-guard.live.test.mjs` in `test:live` & CI, reversible Migration `011_revoke_legacy_audit_verification_state.js` + `002_app_role.sh` read-only grant, `ARCHITECTURE.md` & `SECURITY_REVIEW.md` docs. Verified: `npm test` `101/101`, `test:live` `24/24` × 3 runs (`18.1s`, `11.6s`, `9.0s`), gateway `typecheck` PASS, web `typecheck`/`lint`/`build` PASS (`15/15`), Playwright E2E `13/13` (disposable mock gateway for auth specs), secret scan `230` files / `0` secrets. **Known limitation:** `policy_versions` remains a global counter causing all replicas to reload on any tenant's policy change; `tenants`/`users` are global tables guarded by parameterized queries, `tenancy.mjs`/`account-flows.mjs`, `SECURITY DEFINER` `list_tenants_for_user`, and column-scoped `UPDATE` grants. **Not verified:** GitHub Actions CI on this branch; authenticated onboarding E2E against live PG16+Redis7 (ran against local mock gateway). |
 | Phase 4 — Launch Hardening (`phase4/launch`) | **IN PROGRESS (PR ready)** | Usage metering (`009_billing_and_usage.js`), env-flagged Stripe webhook HMAC + idempotency (not verified live), multi-stage gateway Dockerfile + `worker.mjs`, Caddy TLS+HSTS + `dev`/`prod-like` Compose profiles, Terraform RDS Proxy/S3 Object Lock/alarms, CodeQL + Trivy/SBOM CI, `SECURITY.md`, `docs/THREAT_MODEL.md`, `docs/SELF_HOSTING.md`, `docs/MCP_INTEGRATION.md`, `docs/SDK_GUIDE.md`, `scripts/loadtest-k6.js` (`k6` not installed locally) |
 
 ## Git Branches & Key Commits
