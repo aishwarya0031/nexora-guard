@@ -61,10 +61,12 @@ export default function RegisterPage() {
   }
 
   return (
-    <Card className="p-6">
+    <Card className="p-6 sm:p-8 shadow-sm">
       <div className="mb-6">
-        <h1 className="text-xl font-semibold tracking-tight">Create your organization</h1>
-        <p className="mt-1 text-sm text-muted">
+        <h1 className="font-display text-xl font-semibold tracking-tight text-ink">
+          Create your organization
+        </h1>
+        <p className="mt-1.5 text-sm text-muted">
           Self-signup requires <code className="font-mono text-xs text-ink">ALLOW_SELF_SIGNUP=true</code> on the gateway.
         </p>
       </div>
@@ -72,9 +74,9 @@ export default function RegisterPage() {
       {error && (
         <div
           role="alert"
-          className="mb-4 flex items-start gap-2 rounded-md border border-block/40 bg-block/10 px-3 py-2.5 text-xs text-block"
+          className="mb-4 flex items-start gap-2 rounded-control border border-block/40 bg-block/10 px-3 py-2.5 text-xs text-block"
         >
-          <ShieldAlert className="h-4 w-4 shrink-0 mt-0.5" />
+          <ShieldAlert className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
           <span>{error}</span>
         </div>
       )}
@@ -86,6 +88,7 @@ export default function RegisterPage() {
           </label>
           <Input
             id="reg-name"
+            autoComplete="name"
             required
             value={name}
             onChange={(e) => setName(e.target.value)}
@@ -127,6 +130,7 @@ export default function RegisterPage() {
           </label>
           <Input
             id="reg-org"
+            autoComplete="organization"
             required
             value={orgName}
             onChange={(e) => handleOrgNameChange(e.target.value)}
@@ -139,6 +143,7 @@ export default function RegisterPage() {
           </label>
           <Input
             id="reg-slug"
+            aria-describedby="reg-slug-hint"
             required
             pattern="[a-z0-9][a-z0-9\-]{0,62}"
             value={orgSlug}
@@ -149,13 +154,16 @@ export default function RegisterPage() {
             placeholder="acme-engineering"
             className="font-mono text-xs"
           />
+          <p id="reg-slug-hint" className="mt-1 text-[11px] text-muted">
+            Lowercase letters, numbers, and hyphens only (max 63 characters).
+          </p>
         </div>
-        <Button type="submit" className="w-full" disabled={submitting}>
-          {submitting ? 'Creating workspace...' : 'Create organization'}
+        <Button type="submit" className="w-full min-h-[42px]" loading={submitting}>
+          Create organization
         </Button>
       </form>
 
-      <p className="mt-5 text-center text-xs text-muted">
+      <p className="mt-6 text-center text-xs text-muted">
         Already have an account?{' '}
         <Link href="/login" className="text-allow underline underline-offset-2 hover:opacity-85">
           Sign in

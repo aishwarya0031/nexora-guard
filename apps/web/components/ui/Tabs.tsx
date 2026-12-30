@@ -74,7 +74,7 @@ export function Tabs({
       <div
         role="tablist"
         aria-label={ariaLabel}
-        className="flex flex-wrap items-center gap-1 border-b border-line"
+        className="flex flex-nowrap items-center gap-1 overflow-x-auto border-b border-line"
       >
         {items.map((item, idx) => {
           const selected = activeItem?.id === item.id;
@@ -88,16 +88,16 @@ export function Tabs({
               role="tab"
               id={`${baseId}-tab-${item.id}`}
               aria-selected={selected}
-              aria-controls={`${baseId}-panel-${item.id}`}
+              aria-controls={selected ? `${baseId}-panel-${item.id}` : undefined}
               tabIndex={selected ? 0 : -1}
               disabled={item.disabled}
               onClick={() => selectTab(item.id)}
               onKeyDown={(e) => onKeyDown(e, idx)}
               className={cn(
-                'relative inline-flex min-h-[40px] items-center gap-2 px-3 py-2 text-sm transition-colors duration-[200ms] ease-checkpoint disabled:opacity-40 disabled:cursor-not-allowed',
+                'inline-flex min-h-[40px] shrink-0 whitespace-nowrap items-center gap-1.5 sm:gap-2 border-b-2 px-2.5 sm:px-3 py-2 text-sm transition-colors duration-[200ms] ease-checkpoint disabled:opacity-40 disabled:cursor-not-allowed',
                 selected
-                  ? 'font-medium text-ink after:absolute after:inset-x-0 after:-bottom-px after:h-0.5 after:bg-ink'
-                  : 'text-muted hover:text-ink'
+                  ? 'border-ink font-medium text-ink'
+                  : 'border-transparent text-muted hover:text-ink'
               )}
             >
               <span>{item.label}</span>
@@ -113,6 +113,7 @@ export function Tabs({
 
       {activeItem && (
         <div
+          key={activeItem.id}
           role="tabpanel"
           id={`${baseId}-panel-${activeItem.id}`}
           aria-labelledby={`${baseId}-tab-${activeItem.id}`}

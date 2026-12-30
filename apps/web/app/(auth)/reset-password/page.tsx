@@ -33,29 +33,37 @@ function ResetPasswordInner() {
   }
 
   return (
-    <Card className="p-6">
-      <div className="mb-5">
-        <h1 className="text-xl font-semibold tracking-tight">Choose a new password</h1>
-        <p className="mt-1 text-sm text-muted">
+    <Card className="p-6 sm:p-8 shadow-sm">
+      <div className="mb-6">
+        <h1 className="font-display text-xl font-semibold tracking-tight text-ink">
+          Choose a new password
+        </h1>
+        <p className="mt-1.5 text-sm text-muted">
           Updating your password immediately revokes all existing sessions.
         </p>
       </div>
 
       {done ? (
         <div className="space-y-4">
-          <div className="flex items-start gap-2 rounded-md border border-allow/40 bg-allow/10 px-3 py-2.5 text-xs text-allow">
-            <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5" />
+          <div
+            role="status"
+            className="flex items-start gap-2 rounded-control border border-allow/40 bg-allow/10 px-3 py-2.5 text-xs text-allow"
+          >
+            <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
             <span>Password updated and all existing sessions revoked.</span>
           </div>
           <Link href="/login" className="block">
-            <Button className="w-full">Sign in with new password</Button>
+            <Button className="w-full min-h-[42px]">Sign in with new password</Button>
           </Link>
         </div>
       ) : (
         <form onSubmit={onSubmit} className="space-y-4">
           {error && (
-            <div role="alert" className="flex items-start gap-2 rounded-md border border-block/40 bg-block/10 px-3 py-2.5 text-xs text-block">
-              <ShieldAlert className="h-4 w-4 shrink-0 mt-0.5" />
+            <div
+              role="alert"
+              className="flex items-start gap-2 rounded-control border border-block/40 bg-block/10 px-3 py-2.5 text-xs text-block"
+            >
+              <ShieldAlert className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
               <span>{error}</span>
             </div>
           )}
@@ -65,6 +73,7 @@ function ResetPasswordInner() {
             </label>
             <Input
               id="reset-token"
+              autoComplete="one-time-code"
               required
               minLength={16}
               value={token}
@@ -88,9 +97,14 @@ function ResetPasswordInner() {
               placeholder="At least 12 characters"
             />
           </div>
-          <Button type="submit" className="w-full" disabled={submitting}>
-            {submitting ? 'Updating...' : 'Update password'}
+          <Button type="submit" className="w-full min-h-[42px]" loading={submitting}>
+            Update password
           </Button>
+          <p className="text-center text-xs text-muted pt-1">
+            <Link href="/login" className="text-allow underline underline-offset-2 hover:opacity-85">
+              Back to sign in
+            </Link>
+          </p>
         </form>
       )}
     </Card>
@@ -99,7 +113,7 @@ function ResetPasswordInner() {
 
 export default function ResetPasswordPage() {
   return (
-    <Suspense fallback={<Card className="p-6 text-sm text-muted">Loading...</Card>}>
+    <Suspense fallback={<Card className="p-6 sm:p-8 text-sm text-muted">Loading...</Card>}>
       <ResetPasswordInner />
     </Suspense>
   );

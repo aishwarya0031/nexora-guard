@@ -3,18 +3,21 @@
 import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { CheckCircle2, Copy, Play } from 'lucide-react';
+import { ArrowLeft, ArrowRight, CheckCircle2, Copy, Play } from 'lucide-react';
 import { api, ApiError } from '@/lib/api';
 import type { AgentView, PolicySimulationResult, PolicyTemplate } from '@/lib/types';
 import { cn, decisionTone } from '@/lib/utils';
 import { Badge, Button, Card, Input } from '@/components/ui/primitives';
+import { PageHeader } from '@/components/ui/PageHeader';
 import { useToast } from '@/components/Providers';
 import { useAppSession } from '@/components/app/AppContext';
+import { QueryError } from '@/components/app/QueryError';
 
 export default function OnboardingPage() {
   const { pushToast } = useToast();
   const { liveEvents } = useAppSession();
   const [step, setStep] = useState(1);
+  const [maxReachedStep, setMaxReachedStep] = useState(1);
 
   const [agentId, setAgentId] = useState('quickstart-agent');
   const [createdToken, setCreatedToken] = useState<string | null>(null);
@@ -23,6 +26,7 @@ export default function OnboardingPage() {
   const [simResult, setSimResult] = useState<PolicySimulationResult | null>(null);
   const [gatewayOrigin, setGatewayOrigin] = useState('<GATEWAY_URL>');
 
+  // Never persist one-time agent API keys in storage or URL; clear on unmount.
   useEffect(() => {
     if (typeof window !== 'undefined') {
       setGatewayOrigin(`${window.location.origin}/gw`);
@@ -32,7 +36,18 @@ export default function OnboardingPage() {
     };
   }, []);
 
-  const { data: templatesData } = useQuery({
+  function goToStep(next: number) {
+    setStep(next);
+    setMaxReachedStep((prev) => Math.max(prev, next));
+  }
+
+  const {
+    data: templatesData,
+    isError: templatesIsError,
+    error: templatesError,
+    refetch: refetchTemplates,
+    isFetching: templatesFetching,
+  } = useQuery({
     queryKey: ['policy-templates'],
     queryFn: () => api<{ templates: PolicyTemplate[] }>('/v1/policies/templates'),
   });
@@ -45,7 +60,7 @@ export default function OnboardingPage() {
       }),
     onSuccess: (res) => {
       setCreatedToken(res.token);
-      setStep(2);
+      goToStep(2);
       pushToast('Agent created — save your token!', 'allow');
     },
     onError: (err) => pushToast(err instanceof ApiError ? err.message : 'Failed', 'block'),
@@ -62,7 +77,7 @@ export default function OnboardingPage() {
         }),
       }),
     onSuccess: () => {
-      setStep(3);
+      goToStep(3);
       pushToast('Upstream registered', 'allow');
     },
     onError: (err) => pushToast(err instanceof ApiError ? err.message : 'Failed', 'block'),
@@ -97,7 +112,7 @@ export default function OnboardingPage() {
       return { applied, skippedFloor };
     },
     onSuccess: ({ applied, skippedFloor }) => {
-      setStep(4);
+      goToStep(4);
       pushToast(
         skippedFloor > 0
           ? `Applied ${applied} rule(s); ${skippedFloor} kept stricter global floor`
@@ -120,6 +135,8 @@ export default function OnboardingPage() {
         }),
       }),
     onSuccess: (res) => setSimResult(res),
+    onError: (err) =>
+      pushToast(err instanceof ApiError ? err.message : 'Simulation failed', 'block'),
   });
 
   const curlSnippet = `curl -sS -X POST ${gatewayOrigin}/mcp/call \\
@@ -136,33 +153,47 @@ export default function OnboardingPage() {
 
   return (
     <div className="max-w-3xl space-y-6">
-      <div>
-        <h1 className="text-2xl font-semibold tracking-tight">Quickstart wizard</h1>
-        <p className="mt-1 text-sm text-muted">
-          Four steps to gate your first MCP agent with real gateway policies.
-        </p>
-      </div>
+      <PageHeader
+        title="Quickstart wizard"
+        description="Four steps to gate your first MCP agent with real gateway policies."
+      />
 
-      <div className="flex flex-wrap gap-2">
-        {steps.map((s) => (
-          <button
-            key={s.n}
-            type="button"
-            onClick={() => setStep(s.n)}
-            className={cn(
-              'flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs font-medium',
-              step === s.n
-                ? 'border-allow bg-allow/15 text-allow'
-                : step > s.n
-                  ? 'border-allow/40 bg-panel text-allow/80'
-                  : 'border-line bg-panel text-muted'
-            )}
-          >
-            {step > s.n ? <CheckCircle2 className="h-3.5 w-3.5" /> : <span className="font-mono">{s.n}</span>}
-            {s.title}
-          </button>
-        ))}
-      </div>
+      <nav aria-label="Setup steps">
+        <ol className="flex flex-wrap gap-2">
+          {steps.map((s) => {
+            const isCurrent = step === s.n;
+            const isCompleted = maxReachedStep > s.n && step !== s.n;
+            const isUnlocked = s.n <= maxReachedStep;
+            return (
+              <li key={s.n}>
+                <button
+                  type="button"
+                  disabled={!isUnlocked}
+                  aria-current={isCurrent ? 'step' : undefined}
+                  onClick={() => {
+                    if (isUnlocked) setStep(s.n);
+                  }}
+                  className={cn(
+                    'flex min-h-[40px] items-center gap-2 rounded-full border px-3 py-1.5 text-xs font-medium transition-colors',
+                    isCurrent
+                      ? 'border-allow bg-allow/15 text-allow'
+                      : isCompleted
+                        ? 'border-allow/40 bg-panel text-allow/90 hover:bg-raised'
+                        : 'border-line bg-panel text-muted opacity-60 cursor-not-allowed'
+                  )}
+                >
+                  {isCompleted ? (
+                    <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  ) : (
+                    <span className="font-mono">{s.n}</span>
+                  )}
+                  {s.title}
+                </button>
+              </li>
+            );
+          })}
+        </ol>
+      </nav>
 
       {createdToken && (
         <div
@@ -182,7 +213,7 @@ export default function OnboardingPage() {
                   .then(() => pushToast('Copied agent token', 'allow'))
                   .catch(() => pushToast('Copy failed — select and copy manually', 'block'))
               }
-              className="inline-flex items-center gap-1.5 rounded border border-review/40 bg-panel px-2.5 py-1 text-xs font-medium text-ink hover:bg-raised"
+              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-control border border-review/40 bg-panel px-2.5 py-1 text-xs font-medium text-ink hover:bg-raised"
               aria-label="Copy agent token"
             >
               <Copy className="h-3.5 w-3.5" aria-hidden="true" />
@@ -195,93 +226,243 @@ export default function OnboardingPage() {
 
       {step === 1 && (
         <Card className="space-y-4">
-          <h2 className="text-sm font-semibold">Step 1: Register an agent identity</h2>
-          <p className="text-xs text-muted">Agents authenticate with their own hashed API key — never a human cookie.</p>
-          <div className="flex gap-3">
-            <Input id="onboard-agent-id" aria-label="Agent ID" value={agentId} onChange={(e) => setAgentId(e.target.value)} className="font-mono text-xs" />
-            <Button onClick={() => createAgent.mutate()} disabled={createAgent.isPending}>
-              Create agent
-            </Button>
+          <div>
+            <h2 className="text-sm font-semibold text-ink">Step 1: Register an agent identity</h2>
+            <p className="mt-1 text-xs text-muted">
+              Agents authenticate with their own hashed API key — never a human cookie.
+            </p>
+          </div>
+          <div className="flex flex-col sm:flex-row gap-3">
+            <div className="flex-1">
+              <label htmlFor="onboard-agent-id" className="block text-xs text-muted mb-1">
+                Agent ID
+              </label>
+              <Input
+                id="onboard-agent-id"
+                aria-label="Agent ID"
+                value={agentId}
+                onChange={(e) => setAgentId(e.target.value)}
+                className="font-mono text-xs"
+              />
+            </div>
+            <div className="flex items-end">
+              <Button
+                onClick={() => createAgent.mutate()}
+                disabled={!agentId.trim()}
+                loading={createAgent.isPending}
+                className="w-full sm:w-auto min-h-[40px]"
+              >
+                Create agent
+              </Button>
+            </div>
           </div>
         </Card>
       )}
 
       {step === 2 && (
         <Card className="space-y-4">
-          <h2 className="text-sm font-semibold">Step 2: Connect an MCP server (or skip to use existing stdio server)</h2>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <Input placeholder="server-id (e.g. notes)" value={serverId} onChange={(e) => setServerId(e.target.value)} className="font-mono text-xs" />
-            <Input type="url" placeholder="https://mcp.example.com/mcp" value={serverUrl} onChange={(e) => setServerUrl(e.target.value)} className="font-mono text-xs" />
+          <div>
+            <h2 className="text-sm font-semibold text-ink">
+              Step 2: Connect an MCP server (or skip to use an existing stdio server)
+            </h2>
+            <p className="mt-1 text-xs text-muted">
+              Register a streamable HTTP MCP upstream so requests flow through NEXORA GUARD.
+            </p>
           </div>
-          <div className="flex gap-2">
-            <Button disabled={!serverUrl.trim() || connectUpstream.isPending} onClick={() => connectUpstream.mutate()}>
-              Register upstream
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label htmlFor="onboard-server-id" className="block text-xs text-muted mb-1">
+                Server ID
+              </label>
+              <Input
+                id="onboard-server-id"
+                placeholder="notes"
+                value={serverId}
+                onChange={(e) => setServerId(e.target.value)}
+                className="font-mono text-xs"
+              />
+            </div>
+            <div>
+              <label htmlFor="onboard-server-url" className="block text-xs text-muted mb-1">
+                Upstream URL
+              </label>
+              <Input
+                id="onboard-server-url"
+                type="url"
+                placeholder="https://mcp.example.com/mcp"
+                value={serverUrl}
+                onChange={(e) => setServerUrl(e.target.value)}
+                className="font-mono text-xs"
+              />
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+            <Button variant="ghost" size="sm" onClick={() => setStep(1)}>
+              <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" /> Back
             </Button>
-            <Button variant="secondary" onClick={() => setStep(3)}>
-              Skip (use existing)
-            </Button>
+            <div className="flex flex-wrap gap-2">
+              <Button variant="secondary" onClick={() => goToStep(3)}>
+                Skip (use existing)
+              </Button>
+              <Button
+                disabled={!serverUrl.trim()}
+                loading={connectUpstream.isPending}
+                onClick={() => connectUpstream.mutate()}
+              >
+                Register upstream
+              </Button>
+            </div>
           </div>
         </Card>
       )}
 
       {step === 3 && (
         <Card className="space-y-4">
-          <h2 className="text-sm font-semibold">Step 3: Pick a starter policy template</h2>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            {(templatesData?.templates ?? []).map((tpl) => (
-              <div key={tpl.id} className="rounded-md border border-line bg-bg p-3 space-y-2">
-                <div className="text-sm font-medium text-ink">{tpl.name}</div>
-                <p className="text-xs text-muted">{tpl.description}</p>
-                <Button size="sm" variant="secondary" onClick={() => applyTemplate.mutate(tpl)}>
-                  Apply template
-                </Button>
-              </div>
-            ))}
+          <div>
+            <h2 className="text-sm font-semibold text-ink">Step 3: Pick a starter policy template</h2>
+            <p className="mt-1 text-xs text-muted">
+              Templates apply rules for <code className="font-mono text-ink">{agentId || 'your agent'}</code> without weakening stricter global floors.
+            </p>
           </div>
-          <Button variant="ghost" size="sm" onClick={() => setStep(4)}>
-            Skip policy step
-          </Button>
+          {templatesIsError ? (
+            <QueryError
+              compact
+              title="Failed to load policy templates"
+              error={templatesError}
+              onRetry={() => refetchTemplates()}
+              isRetrying={templatesFetching}
+            />
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {(templatesData?.templates ?? []).map((tpl) => (
+                <div key={tpl.id} className="rounded-md border border-line bg-bg p-3 space-y-2 flex flex-col">
+                  <div className="text-sm font-medium text-ink">{tpl.name}</div>
+                  <p className="text-xs text-muted flex-1">{tpl.description}</p>
+                  <div>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      disabled={applyTemplate.isPending}
+                      onClick={() => applyTemplate.mutate(tpl)}
+                    >
+                      Apply template
+                    </Button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+            <Button variant="ghost" size="sm" onClick={() => setStep(2)}>
+              <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" /> Back
+            </Button>
+            <Button variant="ghost" size="sm" onClick={() => goToStep(4)}>
+              Skip policy step <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+            </Button>
+          </div>
         </Card>
       )}
 
       {step === 4 && (
-        <Card className="space-y-4">
-          <h2 className="text-sm font-semibold">Step 4: Send a test call & watch the live feed</h2>
-          <div className="relative">
-            <pre className="rounded-md border border-line bg-bg p-3 font-mono text-xs text-ink overflow-x-auto">
-              {curlSnippet}
-            </pre>
-            <button
-              type="button"
-              onClick={() => navigator.clipboard.writeText(curlSnippet).then(() => pushToast('Copied curl command', 'allow'))}
-              className="absolute top-2 right-2 rounded border border-line bg-panel p-1.5 text-muted hover:text-ink"
-              aria-label="Copy curl command"
-            >
-              <Copy className="h-3.5 w-3.5" />
-            </button>
-          </div>
-          <div className="flex flex-wrap items-center gap-3">
-            <Button onClick={() => testSim.mutate()}>
-              <Play className="h-3.5 w-3.5" /> Run dry-run simulation
-            </Button>
-            {simResult && (
-              <Badge tone={decisionTone(simResult.predictedDecision)}>
-                {simResult.predictedDecision}
-              </Badge>
-            )}
-            <Link href="/app" className="text-xs text-allow hover:underline">
-              Open Overview dashboard
-            </Link>
-          </div>
-          {liveEvents.length > 0 && (
-            <div className="border-t border-line pt-3 space-y-1.5">
-              <div className="text-xs font-semibold text-allow">Live event received!</div>
-              <pre className="rounded bg-bg border border-line p-2 font-mono text-[11px] overflow-x-auto">
-                {JSON.stringify(liveEvents[0], null, 2)}
-              </pre>
+        <div className="space-y-4">
+          <Card className="space-y-4">
+            <div>
+              <h2 className="text-sm font-semibold text-ink">
+                Step 4: Send a test call & watch the live feed
+              </h2>
+              <p className="mt-1 text-xs text-muted">
+                Use the curl command below to test the gateway directly, or run the dry-run simulation first.
+              </p>
             </div>
-          )}
-        </Card>
+            <div className="relative">
+              <pre className="rounded-md border border-line bg-bg p-3 pr-12 font-mono text-xs text-ink overflow-x-auto">
+                {curlSnippet}
+              </pre>
+              <button
+                type="button"
+                onClick={() =>
+                  navigator.clipboard
+                    .writeText(curlSnippet)
+                    .then(() => pushToast('Copied curl command', 'allow'))
+                    .catch(() => pushToast('Copy failed — select and copy manually', 'block'))
+                }
+                className="absolute top-2 right-2 inline-flex h-8 w-8 items-center justify-center rounded-control border border-line bg-panel text-muted hover:text-ink"
+                aria-label="Copy curl command"
+              >
+                <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            </div>
+
+            <div className="rounded-md border border-line/70 bg-bg p-3 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="text-xs font-medium text-ink">
+                    Dry-run simulation (no tool call is executed)
+                  </div>
+                  <p className="text-[11px] text-muted">
+                    Evaluates policies against a synthetic <code className="font-mono">search</code> request without contacting any upstream MCP server.
+                  </p>
+                </div>
+                <Button size="sm" loading={testSim.isPending} onClick={() => testSim.mutate()}>
+                  <Play className="h-3.5 w-3.5" aria-hidden="true" /> Run dry-run simulation
+                </Button>
+              </div>
+              {simResult && (
+                <div className="flex flex-wrap items-center gap-2 pt-1 text-xs">
+                  <span className="text-muted">Predicted decision:</span>
+                  <Badge tone={decisionTone(simResult.predictedDecision)}>
+                    {simResult.predictedDecision}
+                  </Badge>
+                  {simResult.policy?.reason && (
+                    <span className="text-muted">— {simResult.policy.reason}</span>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {liveEvents.length > 0 && (
+              <div className="border-t border-line pt-3 space-y-1.5">
+                <div className="text-xs font-semibold text-allow">Live event received!</div>
+                <pre className="rounded bg-bg border border-line p-2 font-mono text-[11px] overflow-x-auto">
+                  {JSON.stringify(liveEvents[0], null, 2)}
+                </pre>
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3">
+              <Button variant="ghost" size="sm" onClick={() => setStep(3)}>
+                <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" /> Back
+              </Button>
+            </div>
+          </Card>
+
+          <Card className="border-allow/40 bg-allow/5 p-4 space-y-3">
+            <div className="flex items-start gap-2.5">
+              <CheckCircle2 className="h-5 w-5 text-allow shrink-0 mt-0.5" aria-hidden="true" />
+              <div className="space-y-1">
+                <h3 className="text-sm font-semibold text-ink">
+                  {simResult || liveEvents.length > 0
+                    ? 'Setup complete — ready to monitor traffic'
+                    : 'Next steps after saving your key'}
+                </h3>
+                <p className="text-xs text-muted">
+                  Make sure you copied any one-time API key above before leaving this page. You can inspect decisions, review approvals, and manage agent keys anytime in the console.
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap gap-2 pl-7">
+              <Link href="/app">
+                <Button size="sm">Open Overview dashboard</Button>
+              </Link>
+              <Link href="/app/activity">
+                <Button size="sm" variant="secondary">View Activity</Button>
+              </Link>
+              <Link href="/app/agents">
+                <Button size="sm" variant="ghost">Manage Agents</Button>
+              </Link>
+            </div>
+          </Card>
+        </div>
       )}
     </div>
   );
