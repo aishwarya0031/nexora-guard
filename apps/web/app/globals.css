@@ -32,13 +32,30 @@ h1, h2, h3, h4 {
   50% { transform: translate(3.5px, 4px); opacity: 1; }
 }
 
+@keyframes ng-row-enter {
+  from { opacity: 0; transform: translateY(-8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
 .ng-loading-dot {
   animation: ng-dot-travel 1.2s ease-in-out infinite;
 }
 
+.animate-row-enter {
+  animation: ng-row-enter 280ms var(--ease-checkpoint) both;
+}
+
+.ng-sidebar-indicator {
+  transition: transform 200ms var(--ease-checkpoint), width 200ms var(--ease-checkpoint), height 200ms var(--ease-checkpoint);
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .ng-loading-dot {
+  .ng-loading-dot,
+  .animate-row-enter {
     animation: none;
+  }
+  .ng-sidebar-indicator {
+    transition: none;
   }
   html {
     scroll-behavior: auto;

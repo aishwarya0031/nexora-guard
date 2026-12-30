@@ -169,6 +169,10 @@ export default function ApprovalsPage() {
   // Keyboard navigation: J/K/ArrowDown/ArrowUp across inbox items; Escape returns to list on mobile.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      // Never intercept shortcuts when a modal dialog, alertdialog, or command palette is open.
+      if (document.querySelector('[role="dialog"], [role="alertdialog"], [aria-modal="true"]')) {
+        return;
+      }
       if (e.key === 'Escape' && mobileView === 'detail') {
         e.preventDefault();
         returnToList();
