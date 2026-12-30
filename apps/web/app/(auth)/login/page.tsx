@@ -54,10 +54,12 @@ function LoginForm() {
   }
 
   return (
-    <Card className="p-6">
+    <Card className="p-6 sm:p-8 shadow-sm">
       <div className="mb-6">
-        <h1 className="text-xl font-semibold tracking-tight">Sign in to NEXORA GUARD</h1>
-        <p className="mt-1 text-sm text-muted">
+        <h1 className="font-display text-xl font-semibold tracking-tight text-ink">
+          Sign in to NEXORA GUARD
+        </h1>
+        <p className="mt-1.5 text-sm text-muted">
           Uses an HttpOnly session cookie with CSRF protection. No tokens are stored in browser scripts.
         </p>
       </div>
@@ -65,9 +67,9 @@ function LoginForm() {
       {error && (
         <div
           role="alert"
-          className="mb-4 flex items-start gap-2 rounded-md border border-block/40 bg-block/10 px-3 py-2.5 text-xs text-block"
+          className="mb-4 flex items-start gap-2 rounded-control border border-block/40 bg-block/10 px-3 py-2.5 text-xs text-block"
         >
-          <ShieldAlert className="h-4 w-4 shrink-0 mt-0.5" />
+          <ShieldAlert className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
           <span>{error}</span>
         </div>
       )}
@@ -92,7 +94,10 @@ function LoginForm() {
             <label htmlFor="login-password" className="block text-xs font-medium text-muted">
               Password
             </label>
-            <Link href="/forgot-password" className="text-xs text-allow underline underline-offset-2 hover:opacity-85">
+            <Link
+              href="/forgot-password"
+              className="text-xs text-allow underline underline-offset-2 hover:opacity-85"
+            >
               Forgot password?
             </Link>
           </div>
@@ -108,12 +113,13 @@ function LoginForm() {
         </div>
 
         {needsChallenge && (
-          <div className="rounded-md border border-review/40 bg-review/10 p-3 space-y-2">
+          <div className="rounded-control border border-review/40 bg-review/10 p-3 space-y-2">
             <label htmlFor="login-challenge" className="block text-xs font-medium text-review">
               Sign-in confirmation token (from email)
             </label>
             <Input
               id="login-challenge"
+              autoComplete="one-time-code"
               value={challengeToken}
               onChange={(e) => setChallengeToken(e.target.value)}
               placeholder="Paste token from confirmation link"
@@ -122,12 +128,12 @@ function LoginForm() {
           </div>
         )}
 
-        <Button type="submit" className="w-full" disabled={submitting}>
-          {submitting ? 'Signing in...' : 'Sign in'}
+        <Button type="submit" className="w-full min-h-[42px]" loading={submitting}>
+          Sign in
         </Button>
       </form>
 
-      <p className="mt-5 text-center text-xs text-muted">
+      <p className="mt-6 text-center text-xs text-muted">
         Need an organization?{' '}
         <Link href="/register" className="text-allow underline underline-offset-2 hover:opacity-85">
           Create an account
@@ -139,7 +145,7 @@ function LoginForm() {
 
 export default function LoginPage() {
   return (
-    <Suspense fallback={<Card className="p-6 text-sm text-muted">Loading sign-in...</Card>}>
+    <Suspense fallback={<Card className="p-6 sm:p-8 text-sm text-muted">Loading sign-in...</Card>}>
       <LoginForm />
     </Suspense>
   );
