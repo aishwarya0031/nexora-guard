@@ -332,9 +332,11 @@ function SidebarNav({
       document.fonts.ready.then(() => measure(false)).catch(() => {});
     }
     const onResize = () => measure(false);
+    const activeEl = nav.querySelector<HTMLElement>('[aria-current="page"]');
     const ro =
       typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => measure(false)) : null;
     ro?.observe(nav);
+    if (activeEl) ro?.observe(activeEl);
     window.addEventListener('resize', onResize);
     return () => {
       cancelled = true;
@@ -342,7 +344,7 @@ function SidebarNav({
       ro?.disconnect();
       window.removeEventListener('resize', onResize);
     };
-  }, [pathname, compact]);
+  }, [pathname, compact, pendingCount]);
 
   return (
     <div className="flex h-full flex-col">
