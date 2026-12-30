@@ -5,7 +5,6 @@ import { createPortal } from 'react-dom';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { domAnimation, LazyMotion, m, MotionConfig } from 'framer-motion';
 import {
   Activity,
   Bot,
@@ -292,12 +291,81 @@ function SidebarNav({
   compact?: boolean;
   onNavigate?: () => void;
 }) {
+  const navRef = useRef<HTMLElement>(null);
+  const [indicator, setIndicator] = useState<{
+    top: number;
+    left: number;
+    width: number;
+    height: number;
+    animate: boolean;
+  } | null>(null);
+
+  useEffect(() => {
+    const nav = navRef.current;
+    if (!nav) return;
+
+    let cancelled = false;
+    const measure = (animate: boolean) => {
+      if (cancelled) return;
+      const activeEl = nav.querySelector<HTMLElement>('[aria-current="page"]');
+      if (!activeEl) {
+        setIndicator(null);
+        return;
+      }
+      const navRect = nav.getBoundingClientRect();
+      const elRect = activeEl.getBoundingClientRect();
+      if (elRect.width === 0 || elRect.height === 0) return;
+      const top = elRect.top - navRect.top + nav.scrollTop;
+      const left = elRect.left - navRect.left + nav.scrollLeft;
+      setIndicator((prev) => ({
+        top,
+        left,
+        width: elRect.width,
+        height: elRect.height,
+        animate: animate && prev !== null,
+      }));
+    };
+
+    // Wait one frame after route switch so layout & fonts have settled cleanly.
+    const raf = window.requestAnimationFrame(() => measure(true));
+    if (typeof document !== 'undefined' && document.fonts?.ready) {
+      document.fonts.ready.then(() => measure(false)).catch(() => {});
+    }
+    const onResize = () => measure(false);
+    const ro =
+      typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => measure(false)) : null;
+    ro?.observe(nav);
+    window.addEventListener('resize', onResize);
+    return () => {
+      cancelled = true;
+      window.cancelAnimationFrame(raf);
+      ro?.disconnect();
+      window.removeEventListener('resize', onResize);
+    };
+  }, [pathname, compact]);
+
   return (
     <div className="flex h-full flex-col">
       <nav
+        ref={navRef}
         aria-label="Console navigation"
-        className={cn('flex-1 overflow-y-auto py-3', compact ? 'px-2 space-y-3' : 'px-2.5 space-y-4')}
+        className={cn('relative flex-1 overflow-y-auto py-3', compact ? 'px-2' : 'px-2.5')}
       >
+        {indicator && (
+          <span
+            aria-hidden="true"
+            style={{
+              transform: `translate3d(${indicator.left}px, ${indicator.top}px, 0)`,
+              width: indicator.width,
+              height: indicator.height,
+            }}
+            className={cn(
+              'pointer-events-none absolute left-0 top-0 z-0 rounded-control border border-line bg-raised',
+              indicator.animate && 'ng-sidebar-indicator'
+            )}
+          />
+        )}
+        <div className={compact ? 'space-y-3' : 'space-y-4'}>
         {NAV_GROUPS.map((group, groupIdx) => (
           <div
             key={group.id}
@@ -337,23 +405,17 @@ function SidebarNav({
                       }
                       title={compact ? (badgeText ? `${item.label} — ${badgeText}` : item.label) : undefined}
                       className={cn(
-                        'relative isolate flex items-center rounded-control text-sm transition-colors duration-[120ms] ease-checkpoint',
+                        'relative z-10 flex items-center rounded-control text-sm transition-colors duration-[120ms] ease-checkpoint',
                         compact
                           ? 'mx-auto h-11 w-11 justify-center'
                           : 'min-h-[44px] lg:min-h-[38px] justify-between px-3 py-2',
                         active
-                          ? 'text-ink font-medium'
-                          : 'text-muted hover:bg-bg hover:text-ink border border-transparent'
+                          ? indicator
+                            ? 'text-ink font-medium'
+                            : 'bg-raised text-ink font-medium border border-line'
+                          : 'text-muted hover:bg-bg/70 hover:text-ink border border-transparent'
                       )}
                     >
-                      {active && (
-                        <m.span
-                          layoutId={compact ? 'sidebar-active-rail' : 'sidebar-active-indicator'}
-                          transition={{ duration: 0.2, ease: [0.2, 0.8, 0.2, 1] }}
-                          aria-hidden="true"
-                          className="absolute inset-0 z-0 rounded-control border border-line bg-raised"
-                        />
-                      )}
                       <span className={cn('relative z-10 flex items-center', compact ? 'justify-center' : 'gap-2.5 min-w-0')}>
                         <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
                         {!compact && <span className="truncate">{item.label}</span>}
@@ -392,18 +454,21 @@ function SidebarNav({
             aria-label={compact ? 'Setup wizard' : undefined}
             title={compact ? 'Setup wizard' : undefined}
             className={cn(
-              'flex items-center rounded-control text-sm transition-colors duration-[120ms] ease-checkpoint',
+              'relative z-10 flex items-center rounded-control text-sm transition-colors duration-[120ms] ease-checkpoint',
               compact
                 ? 'mx-auto h-11 w-11 justify-center'
                 : 'min-h-[44px] lg:min-h-[38px] gap-2.5 px-3 py-2',
               pathname === '/app/onboarding'
-                ? 'bg-raised text-ink font-medium border border-line'
-                : 'text-muted hover:bg-bg hover:text-ink border border-transparent'
+                ? indicator
+                  ? 'text-ink font-medium'
+                  : 'bg-raised text-ink font-medium border border-line'
+                : 'text-muted hover:bg-bg/70 hover:text-ink border border-transparent'
             )}
           >
             <Sparkles className="h-4 w-4 shrink-0" aria-hidden="true" />
             {!compact && <span>Setup wizard</span>}
           </Link>
+        </div>
         </div>
       </nav>
 
@@ -558,9 +623,7 @@ function ShellInner({ children }: { children: React.ReactNode }) {
   );
 
   return (
-    <MotionConfig reducedMotion="user">
-      <LazyMotion features={domAnimation}>
-        <div className="min-h-screen bg-bg text-ink flex">
+    <div className="min-h-screen bg-bg text-ink flex">
       <a
         href="#main-content"
         className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-[60] focus:rounded-control focus:bg-ink focus:px-4 focus:py-2 focus:text-sm focus:font-semibold focus:text-bg"
@@ -718,9 +781,7 @@ function ShellInner({ children }: { children: React.ReactNode }) {
           router.push(href);
         }}
       />
-      </div>
-    </LazyMotion>
-    </MotionConfig>
+    </div>
   );
 }
 
