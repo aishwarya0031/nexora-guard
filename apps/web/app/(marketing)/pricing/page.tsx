@@ -17,7 +17,7 @@ export const metadata: Metadata = {
 };
 
 const SELF_HOSTED_ITEMS = [
-  'All deterministic controls (policy, approvals, tool pinning)',
+  'Deterministic controls (policy, approvals, remote /mcp tool pinning)',
   'PostgreSQL FORCE RLS multi-tenant isolation',
   'Per-tenant SHA-256 audit chain & Ed25519 checkpoints',
   'Remote Streamable HTTP & stdio MCP transports',

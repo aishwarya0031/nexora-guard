@@ -310,7 +310,7 @@ export default function HeroGate() {
           </svg>
           <div>
             <div className="font-display text-sm font-semibold text-ink">NEXORA GUARD Gate</div>
-            <div className="font-mono text-[11px] text-muted">Policy · Approval · Pinning · Audit</div>
+            <div className="font-mono text-[11px] text-muted">Policy · Approval · Guardrails · Audit</div>
           </div>
         </div>
 

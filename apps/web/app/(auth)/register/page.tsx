@@ -67,7 +67,7 @@ export default function RegisterPage() {
           Create your organization
         </h1>
         <p className="mt-1.5 text-sm text-muted">
-          Self-signup requires <code className="font-mono text-xs text-ink">ALLOW_SELF_SIGNUP=true</code> on the gateway.
+          Set up your account and organization to get started. If signup is disabled, ask an administrator for an invitation.
         </p>
       </div>
 

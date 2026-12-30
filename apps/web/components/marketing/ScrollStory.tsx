@@ -17,7 +17,7 @@ const STAGES = [
     step: 'STEP 02',
     title: 'Decide',
     tone: 'text-review border-review/40 bg-review/10',
-    body: 'Fail-closed policy rules evaluate tenant, agent, server, and tool. Reads proceed; mutating calls pause for single-use human approval bound to the exact argument hash; changed tool schemas are blocked by pinning.',
+    body: 'Fail-closed policy rules evaluate tenant, agent, server, and tool. Reads proceed; mutating calls pause for single-use human approval bound to the exact argument hash; on remote /mcp, changed tool schemas are blocked by pinning.',
   },
   {
     step: 'STEP 03',

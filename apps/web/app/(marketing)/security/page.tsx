@@ -76,7 +76,7 @@ export default function SecurityPage() {
           <div className="rounded-card border border-line bg-bg p-4 font-mono">
             <div className="text-[11px] text-muted">PRIMARY PROTECTION</div>
             <div className="mt-1 text-base font-bold text-ink">Deterministic Controls</div>
-            <div className="text-xs text-muted">Policy · Approval · Pinning</div>
+            <div className="text-xs text-muted">Policy · Approval · Audit</div>
           </div>
         </div>
         <p className="mt-4 text-xs font-mono text-muted break-all">
@@ -109,7 +109,7 @@ export default function SecurityPage() {
           <ul className="mt-3 space-y-2 text-sm text-muted">
             <li>• Fail-closed default-deny policy engine &amp; global floor</li>
             <li>• Single-use <code className="font-mono text-xs text-ink">argsHash</code>-bound human approvals</li>
-            <li>• Tool description/schema pinning (rug-pull defense)</li>
+            <li>• Tool description/schema pinning (remote <code className="font-mono text-xs text-ink">POST /mcp</code> only — rug-pull defense)</li>
             <li>• PostgreSQL <code className="font-mono text-xs text-ink">FORCE RLS</code> multi-tenant isolation &amp; schema guard</li>
             <li>• Per-tenant SHA-256 audit chain + Ed25519 checkpoints</li>
             <li>• Least-privilege <code className="font-mono text-xs text-ink">nexora_app</code> DB role</li>
@@ -130,6 +130,7 @@ export default function SecurityPage() {
           </div>
           <ul className="mt-3 space-y-2 text-sm text-muted">
             <li>• Independent third-party penetration test</li>
+            <li>• Tool pinning enforcement on REST (<code className="font-mono text-xs text-ink">/v1/tool-calls</code>) and stdio proxy (currently remote <code className="font-mono text-xs text-ink">POST /mcp</code> only)</li>
             <li>• Live transactional email delivery (Resend/SMTP)</li>
             <li>• Enterprise OIDC/SSO, MFA, and live CAPTCHA provider</li>
             <li>• High-concurrency SSE &amp; k6 sustained load testing</li>
